@@ -2,11 +2,11 @@ use anyhow::Result;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::{Check, KeyEdge};
-use crate::config::{Config, Trigger};
+use crate::config::{Config, Hotkey};
 
 /// Reports the push-to-talk key from a background thread, whichever app is focused.
 /// Returns once the key is being watched, or the reason why it cannot be.
-pub fn watch_keys(_trigger: Trigger, _keys: UnboundedSender<KeyEdge>) -> Result<()> {
+pub fn watch_keys(_hotkey: Hotkey, _keys: UnboundedSender<KeyEdge>) -> Result<()> {
     anyhow::bail!("not implemented")
 }
 

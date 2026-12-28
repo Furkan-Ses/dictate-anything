@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use dictate_anything::config::{self, COMMAND, Config, EngineKind};
+use dictate_anything::config::{self, COMMAND, Config, EngineKind, Hotkey};
 use dictate_anything::engine::{self, models};
 use dictate_anything::ipc::{self, Request};
 use dictate_anything::overlay::{Overlay, Status};
@@ -61,6 +61,11 @@ enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Show the key to hold with suggestions, or choose another.
+    Hotkey {
+        /// One key or a combination, for example `f9` or `ctrl+super`.
+        keys: Option<String>,
+    },
     /// Manage offline models.
     Models {
         #[command(subcommand)]
@@ -83,7 +88,7 @@ struct Setup {
     /// Languages you speak, for example `en` or `en,tr`.
     #[arg(long, value_delimiter = ',')]
     language: Vec<String>,
-    /// Key to hold, for example `right_ctrl` or `f9`.
+    /// Key or combination to hold, for example `right_ctrl` or `ctrl+super`.
     #[arg(long)]
     hotkey: Option<String>,
     /// Do not start at login.
@@ -216,10 +221,15 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
             ConfigAction::Set { name, value } => {
                 let mut config = Config::load()?;
                 config.set(&name, &value)?;
+                if name == "hotkey" {
+                    config.hotkey.usable_here()?;
+                }
                 config.save()?;
                 println!("Saved. Restart to apply: {COMMAND} service install");
             }
         },
+        Command::Hotkey { keys: None } => show_hotkeys(&Config::load()?),
+        Command::Hotkey { keys: Some(keys) } => choose_hotkey(&keys).await?,
         Command::Models { action } => manage_models(action).await?,
         Command::Service {
             action: ServiceAction::Install,
@@ -247,7 +257,7 @@ async fn setup(options: Setup) -> Result<ExitCode> {
         config.set("languages", &options.language.join(","))?;
     }
     if let Some(key) = &options.hotkey {
-        config.hotkey = key.parse()?;
+        config.hotkey = parse_hotkey(key)?;
     }
     if config.engine.key_variable().is_some() && config::api_key(config.engine).is_err() {
         if !std::io::stdin().is_terminal() {
@@ -264,13 +274,7 @@ async fn setup(options: Setup) -> Result<ExitCode> {
     }
     if !options.no_service {
         platform::install_service()?;
-        // The new process needs a moment before it answers.
-        for _ in 0..50 {
-            if ipc::send(Request::Status).await.is_ok() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        wait_until_running().await;
     }
     let code = report(&checks(&config).await, false)?;
     if code == ExitCode::SUCCESS {
@@ -280,6 +284,105 @@ async fn setup(options: Setup) -> Result<ExitCode> {
         );
     }
     Ok(code)
+}
+
+/// The new process needs a moment before it answers.
+async fn wait_until_running() {
+    for _ in 0..50 {
+        if ipc::send(Request::Status).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Keys that neither the system nor the desktop already uses on their own.
+const SUGGESTIONS: &[(&str, &str)] = if cfg!(target_os = "macos") {
+    &[
+        (
+            "right_option",
+            "the default; one key, text appears while you speak",
+        ),
+        (
+            "right_cmd",
+            "one key under the right thumb; text appears when you let go",
+        ),
+        (
+            "ctrl+cmd",
+            "hard to press by accident; text appears when you let go",
+        ),
+    ]
+} else if cfg!(windows) {
+    &[
+        (
+            "right_ctrl",
+            "the default; one key that is rarely used on its own",
+        ),
+        ("ctrl+win", "works on keyboards without a right Ctrl"),
+        (
+            "f9",
+            "one key that is no modifier; the focused app sees it too",
+        ),
+    ]
+} else {
+    &[
+        ("right_ctrl", "the default; text appears when you let go"),
+        (
+            "pause",
+            "text appears while you speak; the focused app sees the key too",
+        ),
+        (
+            "scroll_lock",
+            "text appears while you speak; the focused app sees the key too",
+        ),
+        (
+            "f9",
+            "text appears while you speak; some apps use F9 themselves",
+        ),
+        (
+            "ctrl+super",
+            "works on keyboards without a right Ctrl; text appears when you let go",
+        ),
+    ]
+};
+
+fn parse_hotkey(keys: &str) -> Result<Hotkey> {
+    let hotkey: Hotkey = keys.parse()?;
+    hotkey.usable_here()?;
+    Ok(hotkey)
+}
+
+fn show_hotkeys(config: &Config) {
+    println!(
+        "You hold: {}\n\nSuggestions for this system:",
+        config.hotkey
+    );
+    for (keys, reason) in SUGGESTIONS {
+        println!("  {keys:<13} {reason}");
+    }
+    println!(
+        "\nChoose one, or any other key or combination: {COMMAND} hotkey <keys>\n\
+         Join up to four with +, for example ctrl+alt+space."
+    );
+}
+
+async fn choose_hotkey(keys: &str) -> Result<()> {
+    let mut config = Config::load()?;
+    config.hotkey = parse_hotkey(keys)?;
+    config.save()?;
+    let hotkey = config.hotkey;
+    if ipc::send(Request::Status).await.is_ok() {
+        platform::install_service().with_context(|| {
+            format!("{hotkey} is saved, but the program could not be restarted")
+        })?;
+        wait_until_running().await;
+        println!("Saved. Hold {hotkey} and speak; tap it twice for hands-free.");
+    } else {
+        println!(
+            "Saved. Start the program with `{COMMAND} service install`, then hold {hotkey} and speak."
+        );
+    }
+    Ok(())
 }
 
 fn read_key(engine: EngineKind) -> Result<String> {
@@ -463,4 +566,16 @@ fn demo() -> Result<()> {
         .unwrap_or_else(platform::reduced_motion);
     overlay.run(true, config.overlay.scale, reduced);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_suggestion_can_be_chosen() {
+        for (keys, _) in SUGGESTIONS {
+            assert!(parse_hotkey(keys).is_ok(), "{keys}");
+        }
+    }
 }

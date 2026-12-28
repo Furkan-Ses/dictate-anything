@@ -46,9 +46,31 @@ The installers verify the download against the release's SHA-256 list and need n
 
 Shortcuts such as Ctrl+C keep working. If your desktop does not let a program watch the key, bind `dictate toggle` to a shortcut of your own. If you move to another app while the text is being typed, typing stops and the whole text is put on your clipboard (Wayland does not let programs see the focused window, so there this works only between XWayland apps).
 
-On Linux, a held Ctrl, Alt or Super key would turn typed text into shortcuts. With such a key the text therefore appears when you let go; to see it while you speak, go hands-free or hold another key: `dictate config set hotkey pause`.
+On Linux, a held Ctrl, Alt or Super key would turn typed text into shortcuts. With such a key the text therefore appears when you let go; to see it while you speak, go hands-free or [choose another key](#choose-your-key).
 
 It types into the focused window, so you can dictate into a terminal, Claude Code, VS Code, a browser or a chat app.
+
+## Choose your key
+
+Hold any key or combination of up to four keys:
+
+```sh
+dictate hotkey              # what you hold now, and suggestions for your system
+dictate hotkey ctrl+super   # choose; the running program restarts with it
+```
+
+| System | Suggestion | Why |
+|---|---|---|
+| Linux | `right_ctrl` (default) | One key; text appears when you let go |
+| Linux | `pause`, `scroll_lock` or `f9` | Text appears while you speak; the focused app sees the key too |
+| Linux | `ctrl+super` | For keyboards without a right Ctrl; text appears when you let go |
+| macOS | `right_option` (default) | One key; text appears while you speak |
+| macOS | `right_cmd` or `ctrl+cmd` | Text appears when you let go |
+| Windows | `right_ctrl` (default) | One key that is rarely used on its own |
+| Windows | `ctrl+win` | For keyboards without a right Ctrl |
+| Windows | `f9` | No modifier; the focused app sees it too |
+
+All names and rules: [docs/configuration.md](docs/configuration.md#hotkey).
 
 ## Choose an engine
 

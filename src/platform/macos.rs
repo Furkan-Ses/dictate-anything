@@ -25,8 +25,8 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSRange, NSString};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::{Check, KeyEdge};
-use crate::config::{COMMAND, Config, Trigger, data_dir};
+use super::{Check, Chord, KeyEdge};
+use crate::config::{COMMAND, Config, Hotkey, Key, data_dir};
 
 const BUNDLE_ID: &str = "io.github.dictate-anything";
 const BUNDLE_NAME: &str = "Dictate Anything.app";
@@ -34,7 +34,6 @@ const BUNDLE_NAME: &str = "Dictate Anything.app";
 const OWN_EVENT: i64 = 0x0064_6963_7461_7465;
 /// The most UTF-16 units one keyboard event carries reliably.
 const CHUNK: usize = 20;
-const ESCAPE: u16 = 53;
 const STATE_FILE: &str = "permissions.json";
 const LOG_FILE: &str = "service.log";
 
@@ -67,25 +66,41 @@ unsafe extern "C" {
 
 // ---- keys ----
 
-/// The virtual key code of the trigger.
-fn key_of(trigger: Trigger) -> Result<u16> {
-    const F_KEYS: [u16; 20] = [
-        122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
-    ];
-    Ok(match trigger {
-        Trigger::LeftCtrl => 59,
-        Trigger::RightCtrl => 62,
-        Trigger::LeftAlt => 58,
-        Trigger::RightAlt => 61,
-        Trigger::LeftSuper => 55,
-        Trigger::RightSuper => 54,
-        Trigger::Menu => 110,
-        Trigger::F(n @ 1..=20) => F_KEYS[usize::from(n) - 1],
-        other => bail!(
-            "macOS cannot use {other} as a key to hold. Choose another, for example: \
-             {COMMAND} config set hotkey right_option"
-        ),
-    })
+/// Virtual key codes, which name positions on the keyboard.
+#[rustfmt::skip]
+const CODES: [(Key, u16); 80] = {
+    use Key::*;
+    [
+        (LeftCtrl, 59), (RightCtrl, 62), (LeftAlt, 58), (RightAlt, 61),
+        (LeftShift, 56), (RightShift, 60), (LeftSuper, 55), (RightSuper, 54),
+        (Menu, 110), (Insert, 114), (Space, 49), (Tab, 48), (Enter, 36), (Backspace, 51),
+        (Delete, 117), (Home, 115), (End, 119), (PageUp, 116), (PageDown, 121),
+        (Up, 126), (Down, 125), (Left, 123), (Right, 124), (Escape, 53),
+        (Letter(b'a'), 0), (Letter(b'b'), 11), (Letter(b'c'), 8), (Letter(b'd'), 2),
+        (Letter(b'e'), 14), (Letter(b'f'), 3), (Letter(b'g'), 5), (Letter(b'h'), 4),
+        (Letter(b'i'), 34), (Letter(b'j'), 38), (Letter(b'k'), 40), (Letter(b'l'), 37),
+        (Letter(b'm'), 46), (Letter(b'n'), 45), (Letter(b'o'), 31), (Letter(b'p'), 35),
+        (Letter(b'q'), 12), (Letter(b'r'), 15), (Letter(b's'), 1), (Letter(b't'), 17),
+        (Letter(b'u'), 32), (Letter(b'v'), 9), (Letter(b'w'), 13), (Letter(b'x'), 7),
+        (Letter(b'y'), 16), (Letter(b'z'), 6),
+        (Digit(0), 29), (Digit(1), 18), (Digit(2), 19), (Digit(3), 20), (Digit(4), 21),
+        (Digit(5), 23), (Digit(6), 22), (Digit(7), 26), (Digit(8), 28), (Digit(9), 25),
+        (F(1), 122), (F(2), 120), (F(3), 99), (F(4), 118), (F(5), 96), (F(6), 97),
+        (F(7), 98), (F(8), 100), (F(9), 101), (F(10), 109), (F(11), 103), (F(12), 111),
+        (F(13), 105), (F(14), 107), (F(15), 113), (F(16), 106), (F(17), 64), (F(18), 79),
+        (F(19), 80), (F(20), 90),
+    ]
+};
+
+fn code_of(key: Key) -> Option<u16> {
+    CODES.iter().find(|(k, _)| *k == key).map(|(_, c)| *c)
+}
+
+fn key_at(code: u16) -> Key {
+    CODES
+        .iter()
+        .find(|(_, c)| *c == code)
+        .map_or(Key::Other, |(k, _)| *k)
 }
 
 /// Device-dependent modifier bits from IOKit's IOLLEvent.h.
@@ -104,40 +119,27 @@ fn modifier_bit(code: u16) -> Option<u64> {
     })
 }
 
-struct Keys {
+/// Feeds one event of the tap to the matcher.
+fn edge(
+    chord: &mut Chord,
+    kind: CGEventType,
     code: u16,
-    held: bool,
-}
-
-impl Keys {
-    fn edge(&mut self, kind: CGEventType, code: u16, flags: u64, repeat: bool) -> Option<KeyEdge> {
-        let down = match kind {
-            CGEventType::FlagsChanged => flags & modifier_bit(code)? != 0,
-            CGEventType::KeyDown if !repeat => true,
-            CGEventType::KeyUp => false,
-            _ => return None,
-        };
-        if code == self.code {
-            if down == self.held {
-                return None;
-            }
-            self.held = down;
-            return Some(if down {
-                KeyEdge::TriggerDown
-            } else {
-                KeyEdge::TriggerUp
-            });
-        }
-        match (down, code) {
-            (false, _) => None,
-            (true, ESCAPE) => Some(KeyEdge::Escape),
-            (true, _) => Some(KeyEdge::OtherDown),
-        }
-    }
+    flags: u64,
+    repeat: bool,
+) -> Option<KeyEdge> {
+    let down = match kind {
+        CGEventType::FlagsChanged => flags & modifier_bit(code)? != 0,
+        CGEventType::KeyDown => true,
+        CGEventType::KeyUp => false,
+        _ => return None,
+    };
+    let edge = chord.event(key_at(code), down);
+    // Repeats still go to the matcher, which says whether to keep them from the app.
+    edge.filter(|_| !(repeat && kind == CGEventType::KeyDown))
 }
 
 struct Tap {
-    keys: Keys,
+    chord: Chord,
     send: UnboundedSender<KeyEdge>,
     port: Option<CFRetained<CFMachPort>>,
 }
@@ -157,22 +159,26 @@ unsafe extern "C-unwind" fn on_event(
             CGEvent::tap_enable(port, true);
         }
         // A release may have been lost while the tap was off.
-        if tap.keys.held
-            && !CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, tap.keys.code)
-        {
-            tap.keys.held = false;
-            let _ = tap.send.send(KeyEdge::TriggerUp);
+        let held = tap.chord;
+        for key in held.held() {
+            let down = code_of(key)
+                .is_some_and(|c| CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, c));
+            if !down && let Some(edge) = tap.chord.event(key, false) {
+                let _ = tap.send.send(edge);
+            }
         }
     } else {
         let field = |f| CGEvent::integer_value_field(Some(ev), f);
         if field(CGEventField::EventSourceUserData) != OWN_EVENT {
             let code = field(CGEventField::KeyboardEventKeycode) as u16;
             let repeat = field(CGEventField::KeyboardEventAutorepeat) != 0;
-            if let Some(edge) = tap
-                .keys
-                .edge(kind, code, CGEvent::flags(Some(ev)).0, repeat)
-            {
+            let flags = CGEvent::flags(Some(ev)).0;
+            if let Some(edge) = edge(&mut tap.chord, kind, code, flags, repeat) {
                 let _ = tap.send.send(edge);
+            }
+            // Only an active tap can drop an event; a listening one ignores this.
+            if kind != CGEventType::FlagsChanged && tap.chord.swallows() {
+                return std::ptr::null_mut();
             }
         }
     }
@@ -180,7 +186,7 @@ unsafe extern "C-unwind" fn on_event(
 }
 
 /// Creates the tap on the current thread's run loop and blocks in it.
-fn run_tap(tap: Tap, ready: &mpsc::Sender<Result<()>>) -> Result<()> {
+fn run_tap(tap: Tap, active: bool, ready: &mpsc::Sender<Result<()>>) -> Result<()> {
     let tap = Box::into_raw(Box::new(tap));
     let mask = (1u64 << CGEventType::KeyDown.0)
         | (1 << CGEventType::KeyUp.0)
@@ -190,7 +196,11 @@ fn run_tap(tap: Tap, ready: &mpsc::Sender<Result<()>>) -> Result<()> {
         CGEvent::tap_create(
             CGEventTapLocation::SessionEventTap,
             CGEventTapPlacement::TailAppendEventTap,
-            CGEventTapOptions::ListenOnly,
+            if active {
+                CGEventTapOptions::Default
+            } else {
+                CGEventTapOptions::ListenOnly
+            },
             mask,
             Some(on_event),
             tap.cast(),
@@ -237,8 +247,8 @@ fn ask_for_permissions() {
 
 /// Reports the push-to-talk key from a background thread, whichever app is focused.
 /// Returns once the key is being watched, or the reason why it cannot be.
-pub fn watch_keys(trigger: Trigger, keys: UnboundedSender<KeyEdge>) -> Result<()> {
-    let code = key_of(trigger)?;
+pub fn watch_keys(hotkey: Hotkey, keys: UnboundedSender<KeyEdge>) -> Result<()> {
+    hotkey.usable_here()?;
     if installed_executable().is_ok_and(|p| is_current_exe(&p)) {
         report_state();
     }
@@ -258,11 +268,12 @@ pub fn watch_keys(trigger: Trigger, keys: UnboundedSender<KeyEdge>) -> Result<()
                 }
             }
             let tap = Tap {
-                keys: Keys { code, held: false },
+                chord: Chord::new(hotkey),
                 send: keys,
                 port: None,
             };
-            if let Err(e) = run_tap(tap, &ready) {
+            // A key the app must not get needs a tap that may drop events.
+            if let Err(e) = run_tap(tap, hotkey.has_plain_key(), &ready) {
                 tracing::error!("{e:#}");
                 let _ = ready.send(Err(e));
             }
@@ -851,23 +862,23 @@ mod tests {
     }
 
     #[test]
-    fn right_option_is_told_from_left_and_never_repeats() {
-        let mut keys = Keys {
-            code: 61,
-            held: false,
-        };
+    fn right_option_is_told_from_left_and_a_repeat_is_not_reported() {
+        let mut chord = Chord::new("right_option".parse().unwrap());
         let flags = CGEventType::FlagsChanged;
         assert_eq!(
-            keys.edge(flags, 61, 0x40, false),
+            edge(&mut chord, flags, 61, 0x40, false),
             Some(KeyEdge::TriggerDown)
         );
-        assert_eq!(keys.edge(flags, 61, 0x40, false), None);
-        assert_eq!(keys.edge(flags, 58, 0x60, false), Some(KeyEdge::OtherDown));
-        assert_eq!(keys.edge(flags, 61, 0x20, false), Some(KeyEdge::TriggerUp));
-        assert_eq!(keys.edge(flags, 58, 0, false), None);
+        assert_eq!(
+            edge(&mut chord, flags, 58, 0x60, false),
+            Some(KeyEdge::OtherDown)
+        );
+        assert_eq!(
+            edge(&mut chord, flags, 61, 0x20, false),
+            Some(KeyEdge::TriggerUp)
+        );
         let down = CGEventType::KeyDown;
-        assert_eq!(keys.edge(down, ESCAPE, 0, false), Some(KeyEdge::Escape));
-        assert_eq!(keys.edge(down, 0, 0, true), None);
+        assert_eq!(edge(&mut chord, down, 0, 0, true), None);
     }
 
     #[test]

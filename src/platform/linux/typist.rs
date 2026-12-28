@@ -8,7 +8,7 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
 use x11rb::rust_connection::RustConnection;
 
-use super::keys::{Keyboards, VIRTUAL_NAME, key_code};
+use super::keys::{Keyboards, VIRTUAL_NAME, codes};
 use crate::config::{COMMAND, Config};
 
 /// Held, these turn Shift+Insert into something else.
@@ -41,9 +41,10 @@ pub struct Typist {
     clipboard: Clipboard,
     keyboard: VirtualDevice,
     held: Keyboards,
-    trigger: KeyCode,
-    /// The remapper's copy of the trigger was released while the user still holds the key.
-    lifted: bool,
+    /// The hotkey's modifiers that would block typing.
+    modifiers: Vec<KeyCode>,
+    /// Those whose remapper's copy was released while the user still holds the key.
+    lifted: Vec<KeyCode>,
     saved: Option<[Saved; 2]>,
     pasted: String,
     pasted_at: Option<Instant>,
@@ -88,14 +89,15 @@ impl Typist {
         let clipboard = Clipboard::new().context(
             "cannot reach the clipboard; start this from your desktop session (DISPLAY is needed)",
         )?;
-        let trigger = key_code(config.hotkey);
+        let mut modifiers = codes(config.hotkey);
+        modifiers.retain(|k| BLOCKING.contains(k));
         Ok(Self {
             clipboard,
             keyboard,
             // Every keyboard has Shift, and so do the copies remappers make.
-            held: Keyboards::new(KeyCode::KEY_LEFTSHIFT),
-            trigger,
-            lifted: false,
+            held: Keyboards::new(vec![KeyCode::KEY_LEFTSHIFT]),
+            modifiers,
+            lifted: Vec::new(),
             saved: None,
             pasted: String::new(),
             pasted_at: None,
@@ -127,38 +129,30 @@ impl Typist {
     /// False while a key the user holds would turn the text into shortcuts.
     pub fn ready(&mut self) -> bool {
         self.held.refresh();
-        let trigger = self.trigger;
-        if BLOCKING.contains(&trigger) {
-            let real = self
-                .held
-                .iter_mut()
-                .any(|k| !k.remapped && k.holds(trigger));
+        for &key in &self.modifiers {
+            let real = self.held.iter_mut().any(|k| !k.remapped && k.holds(key));
             let mut copy = false;
-            for k in self
-                .held
-                .iter_mut()
-                .filter(|k| k.remapped && k.holds(trigger))
-            {
+            for k in self.held.iter_mut().filter(|k| k.remapped && k.holds(key)) {
                 copy = true;
                 // The desktop only sees the remapper's copy: release that, the finger stays.
                 if real {
-                    let up = InputEvent::new(EventType::KEY.0, trigger.code(), 0);
+                    let up = InputEvent::new(EventType::KEY.0, key.code(), 0);
                     let syn = InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0);
                     match k.device.send_events(&[up, syn]) {
-                        Ok(()) => self.lifted = true,
+                        Ok(()) => self.lifted.push(key),
                         Err(e) => tracing::debug!("cannot release the key copy: {e}"),
                     }
                 }
             }
             if !real && !copy {
-                self.lifted = false;
+                self.lifted.retain(|l| *l != key);
             }
         }
-        let lifted = self.lifted;
+        let lifted = &self.lifted;
         !self.held.iter_mut().any(|k| {
             BLOCKING
                 .iter()
-                .any(|&m| !(lifted && !k.remapped && m == trigger) && k.holds(m))
+                .any(|&m| !(!k.remapped && lifted.contains(&m)) && k.holds(m))
         })
     }
 

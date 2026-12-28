@@ -10,7 +10,7 @@ Settings live in `config.toml`; `dictate config path` prints where. Change them 
 | `fallback` | unset | Engine used when `engine` fails before any text was typed |
 | `languages` | empty | Two-letter codes, comma separated. Empty means detect |
 | `vocabulary` | empty | Names and terms to spell your way, comma separated |
-| `hotkey` | `right_ctrl`, macOS `right_alt` | Key to hold |
+| `hotkey` | `right_ctrl`, macOS `right_alt` | Key or combination to hold, see [Hotkey](#hotkey) |
 | `live` | `true` | Type while you speak; `false` types everything at the end |
 | `remove_fillers` | `true` | Leave out filler words where the engine can |
 | `microphone` | unset | Microphone name as shown by `dictate doctor`; unset is the system default |
@@ -26,9 +26,24 @@ Settings live in `config.toml`; `dictate config path` prints where. Change them 
 
 `none` or an empty value clears `fallback`, `microphone` and `overlay.reduced_motion`.
 
-## Keys you can hold
+## Hotkey
 
-`left_ctrl`, `right_ctrl`, `left_alt`, `right_alt`, `left_super`, `right_super`, `caps_lock`, `scroll_lock`, `pause`, `menu`, `f1` to `f24`. Also accepted: `left_option`, `right_option`, `left_cmd`, `right_cmd`, `right_win`.
+One to four keys joined by `+`, in any order: `right_ctrl`, `f9`, `ctrl+super`, `ctrl+alt+space`, `cmd+shift+d`. `dictate hotkey <keys>` checks it, saves it and restarts the running program; `dictate hotkey` alone shows the current one and suggestions.
+
+| Keys | Names |
+|---|---|
+| A modifier on either side | `ctrl` (`control`), `alt` (`option`), `shift`, `super` (`cmd`, `command`, `win`, `meta`) |
+| A modifier on one side | the same with `left_` or `right_` in front, for example `right_option`; `altgr` is `right_alt` |
+| Letters and digits | `a` to `z`, `0` to `9` (not the number pad) |
+| Function keys | `f1` to `f24` |
+| Others | `space`, `tab`, `enter`, `backspace`, `delete`, `insert`, `home`, `end`, `page_up`, `page_down`, `up`, `down`, `left`, `right`, `caps_lock`, `scroll_lock`, `pause`, `menu` |
+
+- Recording starts when all of them are down and no other Ctrl, Alt, Shift or Super key is held, and ends when you let go of any.
+- Letters, digits, `space` and the text editing keys need `ctrl`, `alt` or `super` with them, so that normal typing keeps working.
+- Esc cancels, so it cannot be part of a hotkey.
+- macOS cannot use `caps_lock`, `scroll_lock`, `pause` or `f21` to `f24`. A combination with a key that is no modifier is not passed on to the focused app.
+- Linux passes every key on to the focused app and the desktop as well, so avoid combinations they already use.
+- On Linux and macOS a letter means the key at its place on a US keyboard, whatever your layout prints on it.
 
 ## Commands
 
@@ -36,6 +51,7 @@ Settings live in `config.toml`; `dictate config path` prints where. Change them 
 |---|---|
 | `dictate setup [--engine E] [--language L] [--hotkey K] [--no-service]` | Choose an engine, download what it needs, start at login |
 | `dictate doctor [--json]` | Check everything and say how to fix it |
+| `dictate hotkey [keys]` | Show the hotkey with suggestions, or choose another |
 | `dictate run` | Run in the foreground |
 | `dictate toggle` | Start or finish a hands-free dictation |
 | `dictate start`, `dictate stop`, `dictate cancel` | Start, finish, discard |
