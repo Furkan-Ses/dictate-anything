@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::config::{APP, COMMAND};
@@ -114,7 +114,8 @@ pub async fn serve(calls: mpsc::UnboundedSender<Call>) -> Result<()> {
 async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, calls: mpsc::UnboundedSender<Call>) {
     let mut stream = BufReader::new(stream);
     let mut line = String::new();
-    let read = tokio::time::timeout(Duration::from_secs(2), stream.read_line(&mut line));
+    let mut start = (&mut stream).take(64);
+    let read = tokio::time::timeout(Duration::from_secs(2), start.read_line(&mut line));
     if !matches!(read.await, Ok(Ok(1..))) {
         return;
     }

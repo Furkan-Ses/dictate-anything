@@ -419,6 +419,19 @@ impl Keyboard for Typist {
     }
 }
 
+/// The text comes from a model or a server. A line break or an escape code in it could send a
+/// message or run a command in the focused app, so only visible characters get through.
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
+}
+
 /// Types words as they settle, then whatever is missing from the full text.
 fn type_text(
     keyboard: &mut impl Keyboard,
@@ -444,7 +457,7 @@ fn type_text(
             return;
         }
         app = app.take().or(focused);
-        match keyboard(waiting) {
+        match keyboard(&printable(waiting)) {
             Ok(()) => {
                 out.any = true;
                 waiting.clear();
@@ -492,7 +505,7 @@ fn type_text(
     if let (Some(problem), Some(full)) = (&mut out.problem, &full)
         && !cancelled.load(Ordering::Acquire)
     {
-        problem.push_str(match keyboard.copy(full.trim()) {
+        problem.push_str(match keyboard.copy(&printable(full.trim())) {
             Ok(()) => "; the whole text is on your clipboard",
             Err(_) => "; the text could not be typed",
         });
@@ -582,5 +595,12 @@ mod tests {
     fn a_cancelled_dictation_types_nothing() {
         let (fake, typed) = run("editor", true, None, true);
         assert!(fake.typed.is_empty() && fake.clipboard.is_empty() && !typed.any);
+    }
+
+    #[test]
+    fn text_from_outside_cannot_press_enter_or_send_escape_codes() {
+        assert_eq!(printable("ls\r\nrm\u{1b}[201~\tx"), "ls  rm [201~ x");
+        assert_eq!(printable("a\u{202e}b\u{2028}c"), "ab c");
+        assert_eq!(printable("İğne, 你好 👋🏽 נ"), "İğne, 你好 👋🏽 נ");
     }
 }
