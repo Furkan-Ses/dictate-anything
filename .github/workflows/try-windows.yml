@@ -1,0 +1,65 @@
+name: try-windows
+on:
+  push:
+    branches: [windows]
+jobs:
+  try:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: rustc --version
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings -A clippy::chunks_exact_to_as_chunks -A clippy::approx_constant -A clippy::needless_question_mark
+      - run: cargo test
+      - name: real desktop
+        if: success() || failure()
+        run: cargo test --lib -- --ignored --test-threads=1 --nocapture
+      - name: demo and screenshot
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          cargo build
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $notepad = Start-Process notepad -PassThru
+          Start-Sleep 3
+          $demo = Start-Process .\target\debug\dictate.exe demo -PassThru
+          Start-Sleep 2
+          function shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$pwd\$name.png")
+          }
+          shot listening
+          Start-Sleep 4
+          shot handsfree
+          $demo.WaitForExit()
+          if ($demo.ExitCode -ne 0) { throw "demo failed" }
+          Stop-Process -Id $notepad.Id -ErrorAction SilentlyContinue
+      - name: service
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $exe = ".\target\debug\dictate.exe"
+          & $exe service install; "install: $LASTEXITCODE"
+          & $exe status; "status: $LASTEXITCODE"
+          & $exe service install; "reinstall: $LASTEXITCODE"
+          & $exe doctor; "doctor: $LASTEXITCODE"
+          Get-Process dictate | Format-Table Id, MainWindowTitle
+          Get-CimInstance Win32_Process -Filter "Name='conhost.exe' or Name='dictate.exe'" | Format-Table ProcessId, ParentProcessId, Name
+          & $exe service uninstall; "uninstall: $LASTEXITCODE"
+          Start-Sleep 1
+          if (Get-Process dictate -ErrorAction SilentlyContinue) { throw "still running" }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: "*.png"
