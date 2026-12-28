@@ -1,4 +1,4 @@
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -276,14 +276,15 @@ async fn setup(options: Setup) -> Result<ExitCode> {
 }
 
 fn read_key(engine: EngineKind) -> Result<String> {
-    let mut key = String::new();
     if std::io::stdin().is_terminal() {
-        eprint!("Paste your {} API key and press Enter: ", engine.name());
-        std::io::stderr().flush()?;
-        std::io::stdin().read_line(&mut key)?;
-    } else {
-        std::io::stdin().take(4096).read_to_string(&mut key)?;
+        let prompt = format!(
+            "Paste your {} API key and press Enter (it stays hidden): ",
+            engine.name()
+        );
+        return Ok(rpassword::prompt_password(prompt)?);
     }
+    let mut key = String::new();
+    std::io::stdin().take(4096).read_to_string(&mut key)?;
     Ok(key)
 }
 

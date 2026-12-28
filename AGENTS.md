@@ -43,7 +43,7 @@ The program goes to `~/.local/bin/dictate` or `%LOCALAPPDATA%\Programs\dictate-a
 Tell the user to do this in their own terminal window, not through you or this chat:
 
 1. Create a key: [docs/engines.md](docs/engines.md#get-an-elevenlabs-key).
-2. Run `dictate key set elevenlabs`, paste the key at the prompt, press Enter. The pasted key is visible on screen, so clear the terminal afterwards.
+2. Run `dictate key set elevenlabs`, paste the key at the prompt, press Enter. The key stays hidden while it is pasted.
 
 Wait until they say it printed `Stored.`
 
