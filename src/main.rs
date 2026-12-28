@@ -264,6 +264,13 @@ async fn setup(options: Setup) -> Result<ExitCode> {
     }
     if !options.no_service {
         platform::install_service()?;
+        // The new process needs a moment before it answers.
+        for _ in 0..50 {
+            if ipc::send(Request::Status).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
     }
     let code = report(&checks(&config).await, false)?;
     if code == ExitCode::SUCCESS {
@@ -317,7 +324,12 @@ async fn checks(config: &Config) -> Vec<Check> {
         Err(e) => Check::failed(
             "microphone",
             format!("{e:#}"),
-            format!("{COMMAND} config set microphone none"),
+            match &config.microphone {
+                Some(_) => format!("{COMMAND} config set microphone none"),
+                None => {
+                    "connect a microphone and allow apps to use it in the system settings".into()
+                }
+            },
         ),
     });
     all.extend(platform::checks(config));
