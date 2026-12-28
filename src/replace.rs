@@ -313,6 +313,8 @@ pub struct Replacer {
     prev_char: Option<char>,
     at_sentence_start: bool,
     capitalize_next: bool,
+    /// Capital `i` is `İ`. Only if nothing but Turkish or Azerbaijani is spoken.
+    dotted_i: bool,
 }
 
 impl Replacer {
@@ -328,6 +330,19 @@ impl Replacer {
             prev_char: None,
             at_sentence_start: true,
             capitalize_next: false,
+            dotted_i: !languages.is_empty()
+                && languages.iter().all(|l| matches!(l.as_str(), "tr" | "az")),
+        }
+    }
+
+    fn emit_capital(&mut self, out: &mut String, c: char) {
+        let capital = match c {
+            'i' if self.dotted_i => "İ".to_string(),
+            _ => c.to_uppercase().collect(),
+        };
+        for up in capital.chars() {
+            out.push(up);
+            self.update_sentence_state(up);
         }
     }
 
@@ -379,6 +394,7 @@ impl Replacer {
             prev_char: None,
             at_sentence_start: true,
             capitalize_next: false,
+            dotted_i: self.dotted_i,
         };
         let mut out = copy.push(text);
         out.push_str(&copy.finish());
@@ -420,10 +436,7 @@ impl Replacer {
         let mut cap = capitalize_first;
         for c in text.chars() {
             if cap && c.is_lowercase() {
-                for up in c.to_uppercase() {
-                    out.push(up);
-                    self.update_sentence_state(up);
-                }
+                self.emit_capital(out, c);
                 cap = false;
             } else {
                 out.push(c);
@@ -633,10 +646,7 @@ impl Replacer {
         let c = self.buf.chars().next().unwrap();
         let len = c.len_utf8();
         if self.capitalize_next && c.is_lowercase() {
-            for up in c.to_uppercase() {
-                out.push(up);
-                self.update_sentence_state(up);
-            }
+            self.emit_capital(out, c);
             self.capitalize_next = false;
         } else {
             out.push(c);
@@ -806,6 +816,9 @@ mod tests {
         );
 
         // French fillers.
+        assert_eq!(tr.replace_all("Eee, istanbul güzel."), "İstanbul güzel.");
+        let both = Replacer::new(&BTreeMap::new(), true, &langs(&["en", "tr"]));
+        assert_eq!(both.replace_all("Hmm, it works."), "It works.");
         let fr = Replacer::new(&BTreeMap::new(), true, &langs(&["fr"]));
         assert_eq!(
             fr.replace_all("Euh, je pense que oui."),

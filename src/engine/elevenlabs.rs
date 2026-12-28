@@ -165,8 +165,12 @@ fn apply_message(
                 *deadline = Some((Instant::now() + SETTLE).min(hard));
             }
         }
-        // Nothing was left to commit.
-        "commit_throttled" | "insufficient_audio_activity" if deadline.is_some() => {
+        // Nobody spoke.
+        "insufficient_audio_activity" if deadline.is_some() => return Ok(Action::Break),
+        // Nothing was left to commit. Without any text before it, the recording was not heard.
+        "commit_throttled"
+            if deadline.is_some() && !(state.text.is_empty() && state.guess.is_empty()) =>
+        {
             return Ok(Action::Break);
         }
         "error"
@@ -368,6 +372,29 @@ mod tests {
         .await;
         let error = run(&url, 100).await.0.unwrap_err().to_string();
         assert!(error.contains("closed the connection early"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_commit_is_an_error_only_if_no_text_came() {
+        for (before, kind, expected) in [
+            ("", "commit_throttled", None),
+            ("", "insufficient_audio_activity", Some("")),
+            ("Hello.", "commit_throttled", Some("Hello.")),
+        ] {
+            let url = mock::websocket(Duration::ZERO, move |mut s| async move {
+                until_commit(&mut s).await;
+                if !before.is_empty() {
+                    let text = json!({ "message_type": "committed_transcript", "text": before });
+                    mock::send(&mut s, &text.to_string()).await;
+                }
+                let refusal = json!({ "message_type": kind, "error": "too soon" });
+                mock::send(&mut s, &refusal.to_string()).await;
+                mock::next(&mut s).await;
+            })
+            .await;
+            let text = run(&url, 40_000).await.0.ok();
+            assert_eq!(text.as_deref(), expected, "{before} {kind}");
+        }
     }
 
     #[tokio::test]

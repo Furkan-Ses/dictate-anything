@@ -139,12 +139,17 @@ fn check_answer(raw: &str, cleaned: &str, vocabulary: &[String]) -> Result<()> {
             return false;
         }
         let word: Vec<char> = word.chars().collect();
+        // Comparing takes the product of both lengths, and the answer comes from a server.
+        if word.len() > 64 {
+            return true;
+        }
         let limit = word.len() / 3;
         !letters
             .iter()
             .any(|k| k.len().abs_diff(word.len()) <= limit && distance(&word, k) <= limit)
     };
-    if answer.iter().filter(|w| is_new(w)).count() > answer.len() / 8 {
+    let allowed = answer.len() / 8;
+    if answer.iter().filter(|w| is_new(w)).nth(allowed).is_some() {
         bail!("the clean-up answer has words you did not say");
     }
     Ok(())
