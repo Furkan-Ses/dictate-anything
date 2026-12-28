@@ -157,8 +157,8 @@ Which offline model suits which language: [docs/languages.md](docs/languages.md)
 - **Offline engine:** audio and text stay on your computer. The network is used to download the model.
 - **Cloud engines:** audio of each dictation, your language setting and, where the engine supports it, your vocabulary are sent to the provider you chose, under their terms.
 - **Fallback:** if you set one, a failed dictation is sent to that engine too.
-- **Clean-up key:** if you set one up, the text you dictate with that key also goes to the server you chose. It can run on your own computer.
-- A quick press that turns out not to be a dictation is not sent anywhere.
+- **Clean-up key:** if you set one up, the text you dictate with that key and your vocabulary also go to the server you chose. It can run on your own computer.
+- A quick press that turns out not to be a dictation is not sent anywhere. ElevenLabs and Soniox receive the sound while you speak, so what you said before pressing Esc has already been sent.
 - If a dictation fails, its recording is kept on your computer so you can retry with `dictate transcribe --last`. The next failure replaces it.
 - API keys are stored in a file in your settings folder (readable only by you on Linux and macOS) and are not printed by any command.
 - **Linux:** text is typed by pasting it, and what was on your clipboard is put back afterwards. Clipboard history tools are asked not to keep it; most follow that, but not all may.

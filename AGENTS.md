@@ -97,7 +97,7 @@ Output shape (exit code 1 if anything failed):
 | `running` | Wait a few seconds and run the check again; then `dictate service install` |
 | any other | Apply its `fix`; if it needs `sudo` or administrator rights, show it and let the user run or approve it |
 
-The `engine` check does not prove that a cloud key is accepted. Finish by asking the user to click into a text field, hold Right Ctrl (macOS: Right Option), say a sentence and release. Only then report success.
+The `engine` check does not prove that a cloud key may transcribe. Finish by asking the user to click into a text field, hold Right Ctrl (macOS: Right Option), say a sentence and release. Only then report success.
 
 In that final message also offer, without asking a question, that they can hold a different key or combination: `dictate hotkey` lists suggestions and `dictate hotkey <keys>` changes it. Everything else can be changed later on a page: `dictate settings` (it opens a browser and runs until the page is closed, so do not wait for it).
 
