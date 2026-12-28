@@ -1,9 +1,9 @@
 //! Draws the recording indicator, pixel by pixel. No image, font or icon file is involved.
 //!
-//! The idea: a few threads of light grow out of a text caret and carry your voice from the middle
-//! outwards. There is no box around them: a soft shadow follows every thread, so they read on any
-//! background. When you stop, the threads pull taut, a bead of light runs along them in writing
-//! direction, and they draw back into the caret.
+//! The idea: a ribbon of many hair-thin lines grows out of a text caret and carries your voice from
+//! the middle outwards. All lines share one wave and differ only a little from their neighbors, so
+//! the ribbon folds and opens like silk. When you stop, it pulls taut into a single line, a gleam
+//! runs along it in writing direction, and it draws back into the caret.
 
 /// What the indicator tells the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -12,7 +12,7 @@ pub enum Status {
     Hidden,
     /// Recording while the key is held.
     Listening,
-    /// Recording hands-free: both ends of the threads are pinned by a bead.
+    /// Recording hands-free: both ends of the ribbon are pinned by a bead.
     HandsFree,
     /// The recording ended, the last words are on their way.
     Working,
@@ -20,13 +20,13 @@ pub enum Status {
     Failed,
 }
 
-/// Window size in logical pixels. The rest around the threads is room for their light and shadow.
+/// Window size in logical pixels. The rest around the ribbon is room for its movement and shade.
 pub const WIDTH: f32 = 232.0;
 pub const HEIGHT: f32 = 84.0;
 
 const CARET: (f32, f32) = (3.0, 24.0);
 const CENTER_Y: f32 = 38.0;
-/// From the middle to where the threads end.
+/// From the middle to where the ribbon ends.
 const REACH: f32 = 76.0;
 const HISTORY: usize = 32;
 const HISTORY_STEP: f32 = 1.0 / 80.0;
@@ -39,61 +39,14 @@ const AMBER: Rgb = [1.0, 0.722, 0.32];
 const ROSE: Rgb = [0.965, 0.32, 0.482];
 const ICE: Rgb = [0.380, 0.690, 1.0];
 const RED: Rgb = [1.0, 0.267, 0.251];
-/// Half the width of a thread.
-const CORE: f32 = 0.78;
 
-/// Spatial frequency, speed, phase, height, brightness and position between ember and amber.
-struct Thread {
-    freq: f32,
-    speed: f32,
-    phase: f32,
-    height: f32,
-    light: f32,
-    warmth: f32,
-}
-
-const THREADS: [Thread; 5] = [
-    Thread {
-        freq: 5.2,
-        speed: 4.1,
-        phase: 0.0,
-        height: 1.00,
-        light: 1.00,
-        warmth: 0.55,
-    },
-    Thread {
-        freq: 6.9,
-        speed: -3.3,
-        phase: 1.9,
-        height: 0.82,
-        light: 0.62,
-        warmth: 0.05,
-    },
-    Thread {
-        freq: 4.1,
-        speed: 2.6,
-        phase: 4.2,
-        height: 0.92,
-        light: 0.52,
-        warmth: 1.00,
-    },
-    Thread {
-        freq: 8.8,
-        speed: 5.0,
-        phase: 2.7,
-        height: 0.52,
-        light: 0.40,
-        warmth: 0.30,
-    },
-    Thread {
-        freq: 3.3,
-        speed: -1.9,
-        phase: 5.4,
-        height: 0.66,
-        light: 0.34,
-        warmth: 0.80,
-    },
-];
+const LINES: usize = 22;
+/// Darkness of the shade behind the ribbon.
+const SHADE: f32 = 0.11;
+/// Half the width of a line, in logical pixels.
+const HAIR: f32 = 0.36;
+/// How far the ribbon swings to either side at full voice.
+const SWING: f32 = 24.0;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Spring {
@@ -233,7 +186,7 @@ impl Animator {
         self.taut.step(on(!recording), 24.0, 1.0, dt);
         self.pins
             .step(on(self.status == Status::HandsFree), 20.0, 0.62, dt);
-        // Stays cold while the threads draw back, or they would look like recording again.
+        // Stays cold while the ribbon draws back, or they would look like recording again.
         let cold = matches!(self.status, Status::Working | Status::Done);
         self.cold.step(on(cold), 20.0, 1.0, dt);
         self.failure
@@ -242,26 +195,36 @@ impl Animator {
 
     /// Loudness that left the middle a moment ago and has now reached distance `u` (0 to 1).
     fn level_at(&self, u: f32) -> f32 {
-        let pos = (u.abs() * 0.34 / HISTORY_STEP).min((HISTORY - 2) as f32);
-        let i = pos as usize;
-        self.history[i] + (self.history[i + 1] - self.history[i]) * pos.fract()
+        // Averaged over a few moments, or a sudden syllable would show as a corner in the lines.
+        let at = |back: f32| {
+            let pos = (u.abs() * 0.34 / HISTORY_STEP + back).min((HISTORY - 2) as f32);
+            let i = pos as usize;
+            self.history[i] + (self.history[i + 1] - self.history[i]) * pos.fract()
+        };
+        (at(0.0) + 2.0 * at(1.5) + 2.0 * at(3.0) + at(4.5)) / 6.0
     }
 
-    /// Height of a thread above the middle line, in logical pixels.
-    fn thread_y(&self, thread: &Thread, u: f32) -> f32 {
+    /// Height of the lines above the middle line at distance `u` (-1 to 1), in logical pixels.
+    fn lines_at(&self, u: f32) -> [f32; LINES] {
         let pinned = (1.0 - u * u).max(0.0);
         let calm = if self.reduced_motion { 0.45 } else { 1.0 };
-        let breath = 0.075 + 0.025 * (self.time * 1.7 + thread.phase).sin();
-        let voice = self.level_at(u).powf(0.8);
-        let swing = pinned.powf(0.95) * (breath + voice) * (1.0 - self.taut.value) * calm;
-        // With reduced motion the threads answer the voice but do not flow.
+        // With reduced motion the ribbon answers the voice but does not flow.
         let t = if self.reduced_motion { 0.0 } else { self.time };
-        let wave = (u * thread.freq + t * thread.speed + thread.phase).sin() * 0.72
-            + (u * thread.freq * 2.3 - t * thread.speed * 1.6 + thread.phase * 1.7).sin() * 0.28;
-        // A broken thread hangs down from its two pinned ends.
-        let torn = self.failure.value.max(0.0);
-        let hang = torn * 7.5 * smooth(1.0, 0.1, u.abs()) * (1.0 + 0.12 * (thread.phase).sin());
-        -wave * swing * thread.height * 16.5 + hang
+        let breath = 0.13 + 0.03 * (self.time * 1.7).sin();
+        let voice = self.level_at(u).powf(0.8);
+        let swing =
+            SWING * pinned.powf(1.25) * (breath + voice).min(1.1) * (1.0 - self.taut.value) * calm;
+        // Two waves running against each other, and a twist that opens and closes the ribbon.
+        let main = u * 4.6 - t * 3.4;
+        let cross = u * 7.4 + t * 2.3;
+        let twist = 1.15 + 0.75 * (u * 2.6 + t * 1.1).sin();
+        // A broken ribbon hangs down from its two pinned ends.
+        let hang = self.failure.value.max(0.0) * smooth(1.0, 0.1, u.abs());
+        std::array::from_fn(|k| {
+            let s = across(k);
+            let wave = 0.74 * (main + s * twist).sin() + 0.26 * (cross - s * 1.7).sin();
+            -swing * wave * (0.80 + 0.20 * s) + hang * (7.5 + 2.2 * s)
+        })
     }
 
     /// Draws the current moment as premultiplied RGBA, `WIDTH` by `HEIGHT` logical pixels.
@@ -290,131 +253,109 @@ impl Animator {
             4.5 * (self.since * 46.0).sin() * (-self.since * 9.0).exp()
         };
         let cx = WIDTH / 2.0 + shake;
-        // The threads leave the caret sideways while it dissolves into them.
+        // The ribbon leaves the caret sideways while the caret dissolves into it.
         let inside = smooth(0.10, 0.45, open);
         let caret = 1.0 - smooth(0.10, 0.52, open);
         let edge = open * (REACH + 26.0);
         let caret_half = (CARET.0 / 2.0, caret_h / 2.0);
-        let reach = REACH;
         let gap = self.failure.value.max(0.0) * 0.17;
         let bead = self.bead();
-        let px = 1.0 / scale;
-        // Pale blue vanishes on white where the warm colors do not: more shade, less glow.
         let cold = self.cold.value.clamp(0.0, 1.0);
+        let failed = self.failure.value.clamp(0.0, 1.0);
+        let taut = self.taut.value.clamp(0.0, 1.0);
+        let px = 1.0 / scale;
 
-        struct Column {
-            y: [f32; THREADS.len()],
-            slope: [f32; THREADS.len()],
-            color: [Rgb; THREADS.len()],
-            /// Distance sideways to where the threads end, 0 where they run through.
-            past_end: f32,
-            /// Threads that lie on each other at the ends would add up to a blob of light.
-            spread: f32,
-            bead: f32,
-        }
-        let columns: Vec<Column> = (0..w)
-            .map(|i| {
-                let x = (i as f32 + 0.5) * px - cx;
-                let u = x / reach;
-                let into_gap = if gap > 0.002 { gap - u.abs() } else { 0.0 };
-                let mut col = Column {
-                    y: [0.0; THREADS.len()],
-                    slope: [1.0; THREADS.len()],
-                    color: [IVORY; THREADS.len()],
-                    past_end: (u.abs() - 1.0).max(into_gap).max(0.0) * reach,
-                    spread: 0.30 + 0.70 * (1.0 - u * u).clamp(0.0, 1.0),
-                    bead: bead.map_or(0.0, |b| {
-                        let behind = b - u;
-                        if behind >= 0.0 {
-                            (-behind * 3.4).exp()
-                        } else {
-                            (behind * 26.0).exp()
-                        }
-                    }),
-                };
-                if inside > 0.0 {
-                    let uc = u.clamp(-1.0, 1.0);
-                    let uc = uc.abs().max(gap).copysign(uc);
-                    for (k, thread) in THREADS.iter().enumerate() {
-                        let y = self.thread_y(thread, uc);
-                        let dy = (self.thread_y(thread, (uc + 0.01).min(1.0)) - y) / (0.01 * reach);
-                        col.y[k] = y;
-                        col.slope[k] = 1.0 / (1.0 + dy * dy).sqrt();
-                        let warm = mix(
-                            mix(ROSE, EMBER, smooth(-1.0, -0.1, uc + thread.warmth * 0.5)),
-                            AMBER,
-                            smooth(-0.3, 1.1, uc + thread.warmth * 0.8 - 0.4),
-                        );
-                        let c = mix(warm, ICE, cold);
-                        col.color[k] = mix(c, RED, self.failure.value.clamp(0.0, 1.0));
+        let mut column = vec![Pixel::default(); h];
+        for i in 0..w {
+            column.fill(Pixel::default());
+            let x = (i as f32 + 0.5) * px - cx;
+            let u = x / REACH;
+            let rows = |from: f32, to: f32| {
+                let row = |y: f32| (((y + CENTER_Y) * scale).max(0.0) as usize).min(h);
+                row(from)..row(to + px)
+            };
+            let y_of = |j: usize| (j as f32 + 0.5) * px - CENTER_Y;
+
+            // Soft ends instead of cut ones, also at a break.
+            let mut clip = inside * smooth(edge, edge - 16.0, x.abs()) * smooth(1.0, 0.86, u.abs());
+            if gap > 0.002 {
+                clip *= smooth(gap, gap + 0.10, u.abs());
+            }
+            if clip > 0.002 {
+                let uc = u.clamp(-1.0, 1.0);
+                let ys = self.lines_at(uc);
+                let next = self.lines_at(uc + 0.01);
+                let (top, bottom) = ys
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(*y), b.max(*y)));
+                // One soft shade behind the whole ribbon lifts it off any background.
+                for j in rows(top - 12.0, bottom + 12.0) {
+                    let y = y_of(j);
+                    let out = (top - y).max(y - bottom).max(0.0);
+                    column[j].over(INK, SHADE * clip * (-(out / 5.0).powi(2)).exp());
+                }
+                let gleam = bead.map_or(0.0, |b| {
+                    let behind = b - u;
+                    if behind >= 0.0 {
+                        (-behind * 3.4).exp()
+                    } else {
+                        (behind * 13.0).exp()
+                    }
+                });
+                // The gleam is a swelling of the line, which shows on white as well as on black.
+                let hair = HAIR + taut * (0.24 + 0.75 * gleam);
+                // A line thinner than a pixel is drawn one pixel wide and fainter.
+                let half = hair.max(px * 0.5);
+                let thin = hair / half;
+                for k in 0..LINES {
+                    let s = across(k);
+                    let slope = (next[k] - ys[k]) / (0.01 * REACH);
+                    let flat = 1.0 / (1.0 + slope * slope).sqrt();
+                    let warm = mix(
+                        mix(ROSE, EMBER, smooth(-1.0, 0.1, s + 0.5 * uc)),
+                        AMBER,
+                        smooth(-0.1, 1.2, s + 0.5 * uc),
+                    );
+                    let color = mix(mix(warm, ICE, cold), RED, failed);
+                    let color = mix(color, IVORY, 0.45 * gleam);
+                    // The edges of the ribbon are a little clearer than its inside.
+                    let light = 0.58 + 0.34 * s * s;
+                    // Pulled taut the lines lie on each other and add up by themselves.
+                    let alpha = clip * thin * light * (1.0 - 0.45 * taut * (1.0 - gleam));
+                    let tall = (half + px) / flat;
+                    for j in rows(ys[k] - tall, ys[k] + tall) {
+                        let d = (y_of(j) - ys[k]).abs() * flat;
+                        column[j].over(color, alpha * smooth(half + px * 0.5, half - px * 0.5, d));
                     }
                 }
-                col
-            })
-            .collect();
-
-        for j in 0..h {
-            let y = (j as f32 + 0.5) * px - CENTER_Y;
-            for (i, col) in columns.iter().enumerate() {
-                let x = (i as f32 + 0.5) * px - cx;
-                let mut p = Pixel::default();
-
-                let d = capsule_distance(x, y, caret_half, caret_half.0);
-                p.over(INK, caret * 0.55 * (-(d.max(0.0) / 2.6).powi(2)).exp());
-
-                let clip = inside * smooth(edge, edge - 16.0, x.abs());
-                if clip > 0.0 && col.past_end < 20.0 {
-                    let dist: [f32; THREADS.len()] = std::array::from_fn(|k| {
-                        ((y - col.y[k]).abs() * col.slope[k]).hypot(col.past_end)
-                    });
-                    // When taut the threads lie on each other: only one may stay bright.
-                    let share = |k: usize| match k {
-                        0 => 1.0,
-                        _ => col.spread * (1.0 - 0.75 * self.taut.value),
-                    };
-                    // On a dark page the light is enough. On a white one each thread needs a deep
-                    // shade of its own color around it, and a faint shadow below.
-                    for (k, thread) in THREADS.iter().enumerate() {
-                        let deep = col.color[k].map(|c| (0.55 - 0.23 * cold) * c * c);
-                        let weight = clip * share(k) * (0.35 + 0.65 * thread.light);
-                        let below = ((y - 4.0 - col.y[k]) * col.slope[k]).hypot(col.past_end);
-                        p.over(INK, 0.10 * weight * (-(below / 5.0).powi(2)).exp());
-                        p.over(
-                            deep,
-                            (0.78 + 0.18 * cold) * weight * (-(dist[k] / 1.9).powi(2)).exp(),
-                        );
-                    }
-                    for (k, thread) in THREADS.iter().enumerate() {
-                        let dist = dist[k];
-                        if dist > 15.0 {
-                            continue;
-                        }
-                        let light = thread.light * clip;
-                        let core = smooth(CORE + px * 0.5, CORE - px * 0.5, dist);
-                        let near = (-dist * dist / 5.2).exp();
-                        let far = (-dist / 4.6).exp() * smooth(15.0, 9.0, dist);
-                        let share = share(k);
-                        let dim = 1.0 - 0.50 * cold;
-                        p.add(
-                            col.color[k],
-                            light * share * dim * ((0.42 - 0.12 * cold) * near + 0.105 * far),
-                        );
-                        let heart = mix(col.color[k], IVORY, if k == 0 { 0.72 } else { 0.25 });
-                        p.over(heart, core * light * share * dim);
-                        if k == 0 && col.bead > 0.004 {
-                            let b = col.bead * clip;
-                            p.add(ICE, b * (0.75 * near + 0.24 * far));
-                            p.over(IVORY, (core * 1.2).min(1.0) * b);
-                        }
+                if gleam > 0.01 {
+                    for j in rows(-9.0, 9.0) {
+                        let d = y_of(j);
+                        column[j].over(ICE, 0.42 * gleam * clip * (-(d / 3.2).powi(2)).exp());
                     }
                 }
-                if self.pins.value > 0.01 && clip > 0.0 {
-                    let r = 2.5 * self.pins.value.max(0.0);
-                    let to_pin = (x.abs() - reach).hypot(y);
-                    p.add(AMBER, 0.42 * clip * (-(to_pin / 4.2).powi(2)).exp());
-                    p.over(IVORY, ((r - to_pin) * scale + 0.5).clamp(0.0, 1.0) * clip);
+            }
+
+            if self.pins.value > 0.01 {
+                let r = 1.9 * self.pins.value.max(0.0);
+                let aside = x.abs() - REACH;
+                if aside.abs() < 9.0 {
+                    let shown = inside * smooth(edge, edge - 16.0, x.abs());
+                    for j in rows(-9.0, 9.0) {
+                        let d = aside.hypot(y_of(j));
+                        column[j].over(INK, 0.30 * shown * (-(d / 3.6).powi(2)).exp());
+                        column[j].over(AMBER, ((r - d) * scale + 0.5).clamp(0.0, 1.0) * shown);
+                    }
                 }
-                p.over(IVORY, caret * (0.5 - d * scale).clamp(0.0, 1.0));
+            }
+            if caret > 0.0 && x.abs() < 10.0 {
+                for j in rows(-caret_half.1 - 9.0, caret_half.1 + 9.0) {
+                    let d = capsule_distance(x, y_of(j), caret_half, caret_half.0);
+                    column[j].over(INK, caret * 0.55 * (-(d.max(0.0) / 2.6).powi(2)).exp());
+                    column[j].over(IVORY, caret * (0.5 - d * scale).clamp(0.0, 1.0));
+                }
+            }
+            for (j, p) in column.iter().enumerate() {
                 p.write(&mut frame.rgba[(j * w + i) * 4..][..4], opacity);
             }
         }
@@ -453,7 +394,7 @@ pub fn frame_size(scale: f32) -> (usize, usize) {
     )
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Pixel {
     rgb: Rgb,
     a: f32,
@@ -467,20 +408,17 @@ impl Pixel {
         self.a = self.a * (1.0 - a) + a;
     }
 
-    /// Adds light without covering what is behind it.
-    fn add(&mut self, c: Rgb, amount: f32) {
-        for (dst, src) in self.rgb.iter_mut().zip(c) {
-            *dst += src * amount;
-        }
-    }
-
     fn write(&self, out: &mut [u8], opacity: f32) {
-        let rgb = self.rgb.map(|c| c.min(1.0));
-        let a = rgb.iter().fold(self.a.min(1.0), |a, c| a.max(*c));
-        for (dst, v) in out.iter_mut().zip([rgb[0], rgb[1], rgb[2], a]) {
+        let [r, g, b] = self.rgb;
+        for (dst, v) in out.iter_mut().zip([r, g, b, self.a]) {
             *dst = (v * opacity * 255.0 + 0.5) as u8;
         }
     }
+}
+
+/// Where line `k` lies across the ribbon, -1 to 1.
+fn across(k: usize) -> f32 {
+    2.0 * k as f32 / (LINES - 1) as f32 - 1.0
 }
 
 fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
@@ -542,12 +480,12 @@ mod tests {
             let f = a.render(1.0);
             let aside = (CENTER_Y as usize * f.width + f.width / 2 + 40) * 4;
             assert!(lit_rows(&f) > 15, "no caret");
-            assert_eq!(f.rgba[aside + 3], 0, "threads are left");
+            assert_eq!(f.rgba[aside + 3], 0, "the ribbon is left");
         }
     }
 
     #[test]
-    fn a_louder_voice_moves_the_threads_further() {
+    fn a_louder_voice_opens_the_ribbon_further() {
         let widest = |level| {
             let mut a = Animator::new(false);
             a.set_status(Status::Listening);
