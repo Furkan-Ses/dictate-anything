@@ -100,7 +100,7 @@ dictate key set elevenlabs
 dictate setup --engine elevenlabs --language en
 ```
 
-**Soniox** also types word by word and is paid: about $0.12 an hour. What the paid services cost, and where to compare their accuracy: [docs/engines.md](docs/engines.md#paid-services-compared).
+**Soniox** also types word by word and is paid: about $0.12 an hour. What the paid services cost: [docs/engines.md](docs/engines.md#paid-services-compared). To check their current accuracy scores, go to [Artificial Analysis](https://artificialanalysis.ai/speech-to-text).
 
 The program's built-in default is still the offline engine, because it works without any account. Key steps, the other engines and offline models: [docs/engines.md](docs/engines.md).
 

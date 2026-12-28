@@ -752,13 +752,18 @@ pub fn store_api_key(engine: EngineKind, key: &str) -> Result<()> {
     store_key(engine.into(), key)
 }
 
-pub fn store_key(target: KeyTarget, key: &str) -> Result<()> {
+pub fn check_key(key: &str) -> Result<&str> {
     let key = key.trim();
-    if target.key_variable().is_none() {
-        bail!("{} needs no API key", target.name());
-    }
     if key.is_empty() || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
         bail!("that does not look like an API key");
+    }
+    Ok(key)
+}
+
+pub fn store_key(target: KeyTarget, key: &str) -> Result<()> {
+    let key = check_key(key)?;
+    if target.key_variable().is_none() {
+        bail!("{} needs no API key", target.name());
     }
     let mut all = read_credentials()?;
     all.insert(target.name().to_string(), key.to_string());
@@ -791,9 +796,7 @@ fn read_credentials() -> Result<BTreeMap<String, String>> {
 }
 
 /// Removes cloud API key variables from external helper commands that never need them.
-/// On Windows the only program started is this one, which does need them.
-#[cfg(unix)]
-pub(crate) fn clear_key_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
+pub fn clear_key_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
     for target in [
         KeyTarget::ElevenLabs,
         KeyTarget::Soniox,

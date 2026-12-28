@@ -571,7 +571,7 @@ fn show_hotkeys(config: &Config) {
 /// Restarts the background service if it is currently running. Returns true if restarted.
 async fn restart_if_running(what: &str) -> Result<bool> {
     if ipc::send(Request::Status).await.is_ok() {
-        platform::install_service()
+        tokio::task::block_in_place(platform::install_service)
             .with_context(|| format!("{what} is saved, but the program could not be restarted"))?;
         wait_until_running().await;
         Ok(true)

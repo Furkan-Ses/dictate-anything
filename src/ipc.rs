@@ -71,7 +71,7 @@ fn socket_path() -> std::path::PathBuf {
 }
 
 #[cfg(unix)]
-fn current_uid() -> u32 {
+pub fn current_uid() -> u32 {
     unsafe extern "C" {
         fn geteuid() -> u32;
     }

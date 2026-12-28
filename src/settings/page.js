@@ -15,7 +15,7 @@ async function call(name, body = {}, keepalive = false) {
   try {
     response = await fetch('/api/' + name, {
       method: 'POST', body: JSON.stringify(body), keepalive,
-      headers: secret ? { 'x-dictate': secret } : {},
+      headers: { 'x-dictate': secret ?? 'open' },
     });
   } catch {
     gone();
@@ -213,13 +213,23 @@ function show(fresh) {
   $('#version').textContent = 'dictate-anything ' + state.version;
   showLanguages();
   showKeys(state.notes);
+  $('#gone').textContent = state.warning ?? '';
+  $('#gone').hidden = !state.warning;
   showRunning(state.running);
   changed();
 }
 
+// Nothing can be changed while something is saved, or the answer would overwrite it.
 async function busy(button, work) {
-  button.disabled = true;
-  try { await work(); } finally { button.disabled = false; }
+  button.disabled = $('main').inert = true;
+  try { await work(); } finally { button.disabled = $('main').inert = false; }
+}
+
+// Only what differs, also inside a group. Replacements always go as a whole.
+function difference(now, before) {
+  const group = (v, k) => v && typeof v === 'object' && !Array.isArray(v) && k !== 'replacements';
+  return Object.fromEntries(Object.entries(now).filter(([k, v]) => !same(v, before[k]))
+    .map(([k, v]) => [k, group(v, k) ? difference(v, before[k]) : v]));
 }
 
 let watching = false;
@@ -273,7 +283,7 @@ function connect() {
   $('#save').onclick = (e) => busy(e.currentTarget, async () => {
     const keys = newKeys();
     message(Object.keys(keys).length ? 'Saving, and asking the service about the key…' : 'Saving…');
-    const changes = Object.fromEntries(Object.entries(draft).filter(([k, v]) => !same(v, state.config[k])));
+    const changes = difference(draft, state.config);
     try {
       show(await call('save', { config: changes, keys }));
       alive();

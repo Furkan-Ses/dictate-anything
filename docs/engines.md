@@ -21,7 +21,7 @@ Prices from the providers' own pages, checked on 2026-12-28:
 | [Soniox](https://soniox.com/pricing) | `stt-rt-v6` | about $0.12 | not stated on the pricing page | word by word |
 | [Groq](https://console.groq.com/docs/models) | `whisper-large-v3-turbo` | $0.04; each dictation counts as at least 10 seconds | yes, with [limits](https://console.groq.com/docs/rate-limits) | no, at the end |
 
-We have not measured how accurate the paid services are, so this table has no score for them. Independent and regularly updated: [Artificial Analysis](https://artificialanalysis.ai/speech-to-text), which also compares streaming models. Its scores are for English; for another language, [test it yourself](../benchmarks/README.md) with a few of your own sentences. Our own scores for the offline models are [below](#offline-models).
+We have not measured how accurate the paid services are, so this table has no score for them. To check their current scores, go to [Artificial Analysis](https://artificialanalysis.ai/speech-to-text): it is independent, regularly updated, and also compares streaming models. Its scores are for English; for another language, [test it yourself](../benchmarks/README.md) with a few of your own sentences. Our own scores for the offline models are [below](#offline-models).
 
 Services that are not in the table are not built in, unless they offer an OpenAI-compatible `/audio/transcriptions` address.
 

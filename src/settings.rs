@@ -5,10 +5,11 @@
 //! under its own name, every call needs a secret, and the secret is handed out once, for the
 //! ticket in the address that was opened. Stored API keys are never sent to the page.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use dictate_anything::config::{self, COMMAND, Config, EngineKind, KeyTarget};
 use dictate_anything::engine::models;
 use dictate_anything::ipc::{self, Request as Ask};
@@ -58,7 +59,14 @@ struct Download {
     error: Option<String>,
 }
 
+impl Download {
+    fn active(&self) -> bool {
+        !self.done && self.error.is_none()
+    }
+}
+
 struct Page {
+    port: u16,
     host: String,
     ticket: Mutex<Option<String>>,
     secret: String,
@@ -96,18 +104,27 @@ pub async fn run(open: bool) -> Result<()> {
     Ok(())
 }
 
+/// Other users can read the arguments of a running program: not on Windows, on Linux
+/// `same_user` keeps them out, and on macOS the address is not passed as an argument.
+#[cfg(target_os = "macos")]
+fn open_browser(address: &str) -> bool {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+    NSURL::URLWithString(&NSString::from_str(address))
+        .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn open_browser(address: &str) -> bool {
     use std::process::{Command, Stdio};
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(windows) {
+    let mut command = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/C", "start", ""]);
         c
     } else {
         Command::new("xdg-open")
     };
-    command
+    config::clear_key_env(&mut command)
         .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -116,9 +133,33 @@ fn open_browser(address: &str) -> bool {
         .is_ok()
 }
 
+/// Whether the other end of a connection belongs to the user who runs this program.
+#[cfg(target_os = "linux")]
+fn same_user(theirs: u16, ours: u16) -> bool {
+    std::fs::read_to_string("/proc/net/tcp")
+        .is_ok_and(|table| owner(&table, theirs, ours).is_some_and(|uid| uid == ipc::current_uid()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn same_user(_: u16, _: u16) -> bool {
+    true
+}
+
+/// The user of the connection from `local` to `remote` in Linux's table of connections.
+#[cfg(target_os = "linux")]
+fn owner(table: &str, local: u16, remote: u16) -> Option<u32> {
+    let port = |address: &str| u16::from_str_radix(address.rsplit(':').next()?, 16).ok();
+    table.lines().skip(1).find_map(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        (port(fields.get(1)?)? == local && port(fields.get(2)?)? == remote)
+            .then(|| fields.get(7)?.parse().ok())?
+    })
+}
+
 impl Page {
     fn new(port: u16) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
+            port,
             host: format!("127.0.0.1:{port}"),
             ticket: Mutex::new(Some(random()?)),
             secret: random()?,
@@ -132,7 +173,10 @@ impl Page {
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else { continue };
+                    let Ok((stream, peer)) = accepted else { continue };
+                    if !same_user(peer.port(), self.port) {
+                        continue;
+                    }
                     let page = self.clone();
                     tokio::spawn(async move {
                         let service = service_fn(move |request| {
@@ -149,9 +193,9 @@ impl Page {
                 }
                 () = tokio::time::sleep(Duration::from_millis(500)) => {}
             }
-            let downloading =
-                matches!(&*lock(&self.download), Some(d) if !d.done && d.error.is_none());
-            if Instant::now() >= *lock(&self.ends) && !downloading {
+            let downloading = lock(&self.download).as_ref().is_some_and(Download::active);
+            let saving = self.writing.try_lock().is_err();
+            if Instant::now() >= *lock(&self.ends) && !downloading && !saving {
                 return;
             }
         }
@@ -174,12 +218,17 @@ impl Page {
                 None => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
             };
         }
-        let known = header("x-dictate") == Some(&self.secret);
-        if request.method() != Method::POST || !(known || path == "/api/open") {
+        // Another website cannot send this header, even with a wrong value.
+        let secret = header("x-dictate");
+        let allowed = secret == Some(&self.secret) || (path == "/api/open" && secret.is_some());
+        if request.method() != Method::POST || !allowed {
             return reply(StatusCode::FORBIDDEN, "text/plain", "forbidden");
         }
         let Ok(body) = Limited::new(request.into_body(), MAX_BODY).collect().await else {
-            return reply(StatusCode::PAYLOAD_TOO_LARGE, "text/plain", "too large");
+            return as_json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({ "error": "that is too much text" }),
+            );
         };
         let body = serde_json::from_slice(&body.to_bytes()).unwrap_or(Value::Null);
         if path == "/api/open" {
@@ -191,7 +240,10 @@ impl Page {
             return as_json(StatusCode::OK, &json!({ "secret": self.secret }));
         }
         *lock(&self.ends) = Instant::now() + FORGOTTEN;
-        match self.call(&path, body).await {
+        // On its own, so that closing the page does not stop a save half way.
+        let page = self.clone();
+        let done = tokio::spawn(async move { page.call(&path, body).await }).await;
+        match done.unwrap_or_else(|_| Err(anyhow!("something went wrong. Try again"))) {
             Ok(value) => as_json(StatusCode::OK, &value),
             Err(e) => as_json(
                 StatusCode::BAD_REQUEST,
@@ -210,38 +262,12 @@ impl Page {
             "/api/check" => Ok(json!(checks(&Config::load()?).await)),
             "/api/save" => {
                 let _one = self.writing.lock().await;
-                let keys = given_keys(&body["keys"])?;
-                let config = changed(&Config::load()?, body["config"].clone())?;
-                for (target, key) in &keys {
-                    match key {
-                        Some(key) => config::store_key(*target, key)?,
-                        None => drop(config::remove_key(*target)?),
-                    }
-                }
-                needs_key(&config, &body["config"])?;
-                config.save()?;
-                let mut notes = serde_json::Map::new();
-                for (target, key) in keys {
-                    let (ok, text) = match key {
-                        None => (true, "Removed.".into()),
-                        Some(_) => match crate::verify_key(target).await {
-                            Ok(text) => (true, text),
-                            Err(e) => (false, format!("{e:#}")),
-                        },
-                    };
-                    notes.insert(target.name().into(), json!({ "ok": ok, "text": text }));
-                }
-                if !self.fetch_model(&config, false)? {
-                    restart_if_running("Your change").await?;
-                }
-                let mut state = state().await?;
-                state["notes"] = notes.into();
-                Ok(state)
+                self.save(body).await
             }
             "/api/start" => {
+                let _one = self.writing.lock().await;
                 if !self.fetch_model(&Config::load()?, true)? {
-                    platform::install_service()?;
-                    wait_until_running().await;
+                    start().await?;
                 }
                 state().await
             }
@@ -253,20 +279,96 @@ impl Page {
         }
     }
 
-    /// Starts the download of the offline model if the settings need one that is missing, and
-    /// (re)starts the program when it is there. False if there is nothing to download.
-    fn fetch_model(self: &Arc<Self>, config: &Config, start: bool) -> Result<bool> {
+    async fn save(self: &Arc<Self>, mut body: Value) -> Result<Value> {
+        // Everything that can be refused is refused before anything is written.
+        let old = Config::load()?;
+        let mut keys = given_keys(&body["keys"])?;
+        let chosen = body["config"].get("engine").is_some();
+        let new = changed(&old, body["config"].take())?;
+        if chosen {
+            needs_key(new.engine, &keys)?;
+        }
+        self.missing_model(&new)?;
+        // A key goes only to the server it was given for.
+        for (target, before, after) in [
+            (
+                KeyTarget::OpenAi,
+                Some(&*old.openai.url),
+                Some(&*new.openai.url),
+            ),
+            (KeyTarget::Cleanup, old.cleanup.url(), new.cleanup.url()),
+        ] {
+            let moved = before.is_some() && host(before)? != host(after)?;
+            if moved && !keys.contains_key(target.name()) {
+                keys.insert(target.name(), None);
+            }
+        }
+        let mut notes = serde_json::Map::new();
+        for (name, key) in &keys {
+            let target = named(name)?;
+            match key {
+                Some(key) => config::store_key(target, key)?,
+                None if config::remove_key(target)? => {
+                    let text = "The key was removed. A new address needs its own key.";
+                    let asked = body["keys"].get(*name).is_some();
+                    let text = if asked { "Removed." } else { text };
+                    notes.insert((*name).into(), json!({ "ok": true, "text": text }));
+                }
+                None => {}
+            }
+        }
+        new.save()?;
+
+        for (name, _) in keys.iter().filter(|(_, key)| key.is_some()) {
+            let (ok, text) = match crate::verify_key(named(name)?).await {
+                Ok(text) => (true, text),
+                Err(e) => (false, format!("{e:#}")),
+            };
+            notes.insert((*name).into(), json!({ "ok": ok, "text": text }));
+        }
+        let warning = match self.fetch_model(&new, false) {
+            Ok(true) => None,
+            Ok(false) => restart_if_running("Your change").await.err(),
+            Err(e) => Some(e),
+        };
+        let mut state = state().await?;
+        state["notes"] = notes.into();
+        state["warning"] = json!(warning.map(|e| format!("{e:#}")));
+        Ok(state)
+    }
+
+    /// The offline model these settings need, if it is not there yet. An error if another one is
+    /// being downloaded.
+    fn missing_model(&self, config: &Config) -> Result<Option<&'static models::Model>> {
         if config.engine != EngineKind::Local && config.fallback != Some(EngineKind::Local) {
-            return Ok(false);
+            return Ok(None);
         }
         let model = models::choose(config)?;
         if models::is_installed(model) {
-            return Ok(false);
+            return Ok(None);
         }
+        if let Some(d) = &*lock(&self.download)
+            && d.active()
+            && d.name != model.name
+        {
+            bail!(
+                "{} is being downloaded. Save again when it is ready",
+                d.name
+            );
+        }
+        Ok(Some(model))
+    }
+
+    /// Downloads the offline model if the settings need one that is missing, and (re)starts the
+    /// program when it is there. False if there is nothing to download.
+    fn fetch_model(self: &Arc<Self>, config: &Config, start_after: bool) -> Result<bool> {
+        let Some(model) = self.missing_model(config)? else {
+            return Ok(false);
+        };
         {
             let mut download = lock(&self.download);
-            if matches!(&*download, Some(d) if !d.done && d.error.is_none()) {
-                bail!("a model is being downloaded. Save again when it is ready");
+            if download.as_ref().is_some_and(Download::active) {
+                return Ok(true);
             }
             *download = Some(Download {
                 name: model.name,
@@ -282,8 +384,9 @@ impl Page {
             })
             .await;
             if result.is_ok() {
-                result = if start {
-                    platform::install_service()
+                let _one = page.writing.lock().await;
+                result = if start_after {
+                    start().await
                 } else {
                     restart_if_running("The model").await.map(|_| ())
                 };
@@ -297,6 +400,13 @@ impl Page {
         });
         Ok(true)
     }
+}
+
+/// Takes some seconds on some systems, so the page must not wait for it on this thread.
+async fn start() -> Result<()> {
+    tokio::task::block_in_place(platform::install_service)?;
+    wait_until_running().await;
+    Ok(())
 }
 
 fn reply(status: StatusCode, kind: &str, body: impl Into<Bytes>) -> Response<Full<Bytes>> {
@@ -321,13 +431,29 @@ fn as_json(status: StatusCode, value: &Value) -> Response<Full<Bytes>> {
     reply(status, "application/json", value.to_string())
 }
 
+/// Replaces only what is given, so that settings the page did not touch stay as they are.
+fn merge(all: &mut Value, changes: Value) {
+    match (all, changes) {
+        (Value::Object(all), Value::Object(changes)) => {
+            for (name, value) in changes {
+                if name == "replacements" {
+                    all.insert(name, value);
+                } else {
+                    merge(all.entry(name).or_insert(Value::Null), value);
+                }
+            }
+        }
+        (all, value) => *all = value,
+    }
+}
+
 /// The settings with the given ones replaced, if the result is usable on this system.
 fn changed(config: &Config, changes: Value) -> Result<Config> {
     let mut all = serde_json::to_value(config)?;
-    let (Value::Object(all_fields), Value::Object(changes)) = (&mut all, changes) else {
+    if !changes.is_object() {
         bail!("nothing to save");
-    };
-    all_fields.extend(changes);
+    }
+    merge(&mut all, changes);
     let new: Config = serde_json::from_value(all)?;
     new.validate()?;
     for key in [Some(new.hotkey), new.cleanup.hotkey].into_iter().flatten() {
@@ -343,33 +469,48 @@ const KEYS: [KeyTarget; 4] = [
     KeyTarget::Cleanup,
 ];
 
+fn named(name: &str) -> Result<KeyTarget> {
+    let target = KEYS.into_iter().find(|t| t.name() == name);
+    target.context("unknown service")
+}
+
 /// Keys to store, and with null the ones to remove.
-fn given_keys(keys: &Value) -> Result<Vec<(KeyTarget, Option<String>)>> {
+fn given_keys(keys: &Value) -> Result<BTreeMap<&'static str, Option<String>>> {
     let Some(keys) = keys.as_object() else {
-        return Ok(Vec::new());
+        return Ok(BTreeMap::new());
     };
     keys.iter()
         .map(|(name, key)| {
-            let target = KEYS.into_iter().find(|t| t.name() == name);
-            Ok((
-                target.context("unknown service")?,
-                key.as_str().map(str::to_owned),
-            ))
+            let key = key.as_str().map(config::check_key).transpose()?;
+            Ok((named(name)?.name(), key.map(str::to_owned)))
         })
         .collect()
 }
 
 /// Refuses to change to a service that cannot work yet.
-fn needs_key(config: &Config, changes: &Value) -> Result<()> {
-    let (target, name) = match config.engine {
+fn needs_key(engine: EngineKind, given: &BTreeMap<&str, Option<String>>) -> Result<()> {
+    let (target, name) = match engine {
         EngineKind::ElevenLabs => (KeyTarget::ElevenLabs, "ElevenLabs"),
         EngineKind::Soniox => (KeyTarget::Soniox, "Soniox"),
         _ => return Ok(()),
     };
-    if changes.get("engine").is_some() && config::optional_key(target)?.is_none() {
+    let has = match given.get(target.name()) {
+        Some(key) => key.is_some(),
+        None => config::optional_key(target)?.is_some(),
+    };
+    if !has {
         bail!("{name} needs an API key. Paste it above, then save");
     }
     Ok(())
+}
+
+/// Scheme, host and port of an address.
+fn host(url: Option<&str>) -> Result<Option<String>> {
+    url.map(|url| {
+        let parsed = reqwest::Url::parse(url).with_context(|| format!("'{url}' is no address"))?;
+        Ok(parsed.origin().ascii_serialization())
+    })
+    .transpose()
 }
 
 async fn state() -> Result<Value> {
@@ -446,6 +587,7 @@ mod tests {
         let page = Page::new(1234).unwrap();
         let ticket = lock(&page.ticket).clone().unwrap();
         let host = ("host", "127.0.0.1:1234");
+        let any = ("x-dictate", "open");
         let opening = format!(r#"{{"ticket":"{ticket}"}}"#);
 
         let (status, html) = send(&page, "GET", "/", &[host], "").await;
@@ -458,8 +600,10 @@ mod tests {
             ("GET", "/", vec![], ""),
             ("POST", "/api/state", vec![host], ""),
             ("POST", "/api/state", vec![host, ("x-dictate", "")], ""),
-            ("POST", "/api/open", vec![host], r#"{"ticket":"x"}"#),
-            ("POST", "/api/open", vec![host], "{}"),
+            ("POST", "/api/open", vec![host, any], r#"{"ticket":"x"}"#),
+            ("POST", "/api/open", vec![host, any], "{}"),
+            // Another website can guess the port, but not send the header.
+            ("POST", "/api/open", vec![host], &opening),
             (
                 "PUT",
                 "/api/alive",
@@ -471,13 +615,15 @@ mod tests {
             assert_eq!(status, 403, "{method} {path} {headers:?} {body}");
         }
 
-        let (status, answer) = send(&page, "POST", "/api/open", &[host], &opening).await;
+        let (status, answer) = send(&page, "POST", "/api/open", &[host, any], &opening).await;
         assert_eq!(status, 200);
         assert!(answer.contains(&page.secret));
         // The address works once.
         for again in [&*opening, "{}", r#"{"ticket":null}"#] {
             assert_eq!(
-                send(&page, "POST", "/api/open", &[host], again).await.0,
+                send(&page, "POST", "/api/open", &[host, any], again)
+                    .await
+                    .0,
                 403
             );
         }
@@ -487,6 +633,23 @@ mod tests {
         assert_eq!(send(&page, "POST", "/api/nothing", &known, "").await.0, 400);
         let big = "x".repeat(MAX_BODY + 1);
         assert_eq!(send(&page, "POST", "/api/save", &known, &big).await.0, 413);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_connection_shows_its_user() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let ours = listener.local_addr().unwrap().port();
+        let _client = tokio::net::TcpStream::connect(("127.0.0.1", ours))
+            .await
+            .unwrap();
+        let (_stream, peer) = listener.accept().await.unwrap();
+        assert!(same_user(peer.port(), ours));
+        assert!(!same_user(peer.port(), 1));
+        let table = "sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid\n\
+                     0: 0100007F:1F90 0100007F:0050 01 00000000:00000000 00:00000000 00000000 1001 0 5";
+        assert_eq!(owner(table, 0x1F90, 80), Some(1001));
+        assert_eq!(owner(table, 80, 0x1F90), None);
     }
 
     #[test]
@@ -500,6 +663,12 @@ mod tests {
         assert_eq!(new.languages, ["tr"]);
         assert_eq!(new.replacements["cloud"], "Claude");
         assert_eq!(new.hotkey, old.hotkey);
+        let one = changed(&new, json!({ "overlay": { "enabled": false } })).unwrap();
+        assert_eq!(one.overlay.scale, new.overlay.scale);
+        assert!(!one.overlay.enabled);
+        // Replacements are a list: what is not in it is gone.
+        let gone = changed(&new, json!({ "replacements": {} })).unwrap();
+        assert!(gone.replacements.is_empty());
         for wrong in [
             json!({ "languages": ["turkish"] }),
             json!({ "hotkey": "a" }),
