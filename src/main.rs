@@ -1,0 +1,368 @@
+use std::io::{IsTerminal, Read, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+use dictate_anything::config::{self, COMMAND, Config, EngineKind};
+use dictate_anything::engine::{self, models};
+use dictate_anything::ipc::{self, Request};
+use dictate_anything::overlay::{Overlay, Status};
+use dictate_anything::platform::{self, Check};
+use dictate_anything::{audio, session};
+
+/// Push-to-talk voice dictation: hold a key, speak, and the text appears at your cursor.
+#[derive(Parser)]
+#[command(name = COMMAND, version, arg_required_else_help = true)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Choose an engine, download what it needs and start at login. Safe to run again.
+    Setup(Setup),
+    /// Check everything dictation needs and say how to fix what is missing.
+    Doctor {
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run in the foreground (this is what starts at login).
+    Run,
+    /// Start or finish a hands-free dictation. Bind it to any desktop shortcut.
+    Toggle,
+    /// Start a hands-free dictation.
+    Start,
+    /// Finish the dictation and type the text.
+    Stop,
+    /// Throw the current dictation away.
+    Cancel,
+    /// Say whether the program is idle or recording.
+    Status,
+    /// Turn a 16-bit WAV file into text.
+    Transcribe {
+        #[arg(required_unless_present = "last")]
+        file: Option<PathBuf>,
+        /// Use the last dictation that failed.
+        #[arg(long, conflicts_with = "file")]
+        last: bool,
+        #[arg(long)]
+        engine: Option<EngineKind>,
+    },
+    /// Store or remove an API key.
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
+    /// Read or change settings.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Manage offline models.
+    Models {
+        #[command(subcommand)]
+        action: ModelAction,
+    },
+    /// Start at login, or stop doing so.
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+    /// Show every state of the recording indicator, without a microphone.
+    Demo,
+}
+
+#[derive(Args)]
+struct Setup {
+    /// Speech engine. Keeps the current one if left out.
+    #[arg(long)]
+    engine: Option<EngineKind>,
+    /// Languages you speak, for example `en` or `en,tr`.
+    #[arg(long, value_delimiter = ',')]
+    language: Vec<String>,
+    /// Key to hold, for example `right_ctrl` or `f9`.
+    #[arg(long)]
+    hotkey: Option<String>,
+    /// Do not start at login.
+    #[arg(long)]
+    no_service: bool,
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Read the key from standard input, so it never shows up in the shell history.
+    Set { engine: EngineKind },
+    Remove { engine: EngineKind },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// Print all settings.
+    Show,
+    /// Change one setting, for example: config set languages en,tr
+    Set { name: String, value: String },
+    /// Print where the settings file is.
+    Path,
+}
+
+#[derive(Subcommand)]
+enum ModelAction {
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download a model; without a name, the one that fits your languages.
+    Download { name: Option<String> },
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum ServiceAction {
+    Install,
+    Uninstall,
+}
+
+fn main() -> ExitCode {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,dictate_anything=info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+    match execute(Cli::parse().command) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn execute(command: Command) -> Result<ExitCode> {
+    match command {
+        // These two need the main thread for the indicator.
+        Command::Run => session::run(Config::load()?)?,
+        Command::Demo => demo()?,
+        other => {
+            return tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?
+                .block_on(execute_async(other));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn execute_async(command: Command) -> Result<ExitCode> {
+    match command {
+        Command::Setup(options) => return setup(options).await,
+        Command::Doctor { json } => return Ok(report(&checks(&Config::load()?).await, json)?),
+        Command::Toggle => println!("{}", ipc::send(Request::Toggle).await?),
+        Command::Start => println!("{}", ipc::send(Request::Start).await?),
+        Command::Stop => println!("{}", ipc::send(Request::Stop).await?),
+        Command::Cancel => println!("{}", ipc::send(Request::Cancel).await?),
+        Command::Status => println!("{}", ipc::send(Request::Status).await?),
+        Command::Transcribe { file, engine, .. } => {
+            let config = Config::load()?;
+            let path = file.unwrap_or_else(session::last_failed_path);
+            let bytes = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+            let samples = audio::read_wav(&bytes)?;
+            let engine = engine.unwrap_or(config.engine);
+            println!("{}", session::transcribe_recording(engine, &config, samples).await?.trim());
+        }
+        Command::Key { action: KeyAction::Set { engine } } => {
+            config::store_api_key(engine, &read_key(engine)?)?;
+            println!("Stored. {}", engine::verify(engine, &Config::load()?).await?);
+        }
+        Command::Key { action: KeyAction::Remove { engine } } => {
+            let found = config::remove_api_key(engine)?;
+            println!("{}", if found { "Removed." } else { "There was no key." });
+        }
+        Command::Config { action } => match action {
+            ConfigAction::Show => print!("{}", toml::to_string_pretty(&Config::load()?)?),
+            ConfigAction::Path => println!("{}", config::config_path().display()),
+            ConfigAction::Set { name, value } => {
+                let mut config = Config::load()?;
+                config.set(&name, &value)?;
+                config.save()?;
+                println!("Saved. Restart to apply: {COMMAND} service install");
+            }
+        },
+        Command::Models { action } => manage_models(action).await?,
+        Command::Service { action: ServiceAction::Install } => {
+            platform::install_service()?;
+            println!("Running now and after every login.");
+        }
+        Command::Service { action: ServiceAction::Uninstall } => {
+            platform::uninstall_service()?;
+            println!("Stopped and removed from login.");
+        }
+        Command::Run | Command::Demo => unreachable!("handled on the main thread"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn setup(options: Setup) -> Result<ExitCode> {
+    let mut config = Config::load()?;
+    if let Some(engine) = options.engine {
+        config.engine = engine;
+    }
+    if !options.language.is_empty() {
+        config.set("languages", &options.language.join(","))?;
+    }
+    if let Some(key) = &options.hotkey {
+        config.hotkey = key.parse()?;
+    }
+    if config.engine.key_variable().is_some() && config::api_key(config.engine).is_err() {
+        if !std::io::stdin().is_terminal() {
+            bail!("no API key for {0}. Run first: {COMMAND} key set {0}", config.engine.name());
+        }
+        config::store_api_key(config.engine, &read_key(config.engine)?)?;
+    }
+    config.save()?;
+    if config.engine == EngineKind::Local || config.fallback == Some(EngineKind::Local) {
+        fetch(models::choose(&config)?).await?;
+    }
+    if !options.no_service {
+        platform::install_service()?;
+    }
+    let code = report(&checks(&config).await, false)?;
+    if code == ExitCode::SUCCESS {
+        println!("\nHold {} and speak. Tap it twice for hands-free, once more to finish.", config.hotkey);
+    }
+    Ok(code)
+}
+
+fn read_key(engine: EngineKind) -> Result<String> {
+    let mut key = String::new();
+    if std::io::stdin().is_terminal() {
+        eprint!("Paste your {} API key and press Enter: ", engine.name());
+        std::io::stderr().flush()?;
+        std::io::stdin().read_line(&mut key)?;
+    } else {
+        std::io::stdin().take(4096).read_to_string(&mut key)?;
+    }
+    Ok(key)
+}
+
+async fn checks(config: &Config) -> Vec<Check> {
+    let mut all = Vec::new();
+    all.push(match engine::verify(config.engine, config).await {
+        Ok(detail) => Check::ok("engine", format!("{}: {detail}", config.engine.name())),
+        Err(e) => {
+            let fix = match config.engine {
+                EngineKind::Local => format!("{COMMAND} models download"),
+                other => format!("{COMMAND} key set {}", other.name()),
+            };
+            Check::failed("engine", format!("{}: {e:#}", config.engine.name()), fix)
+        }
+    });
+    all.push(match audio::microphones(config.microphone.as_deref()) {
+        Ok((current, others)) if others.len() > 1 => {
+            Check::ok("microphone", format!("{current} (also: {})", others.iter().filter(|o| **o != current).cloned().collect::<Vec<_>>().join(", ")))
+        }
+        Ok((current, _)) => Check::ok("microphone", current),
+        Err(e) => Check::failed("microphone", format!("{e:#}"), format!("{COMMAND} config set microphone none")),
+    });
+    all.extend(platform::checks(config));
+    all.push(match ipc::send(Request::Status).await {
+        Ok(state) => Check::ok("running", state),
+        Err(_) => Check::failed("running", "not running", format!("{COMMAND} service install")),
+    });
+    all
+}
+
+fn report(checks: &[Check], json: bool) -> Result<ExitCode> {
+    let ok = checks.iter().all(|c| c.ok);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": ok, "checks": checks }))?);
+    } else {
+        for c in checks {
+            println!("{} {:<12} {}", if c.ok { "ok  " } else { "FAIL" }, c.name, c.detail);
+            if let Some(fix) = &c.fix {
+                println!("     fix:         {fix}");
+            }
+        }
+    }
+    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+fn find_model(name: &str) -> Result<&'static models::Model> {
+    models::MODELS
+        .iter()
+        .find(|m| m.name == name)
+        .with_context(|| format!("no model named '{name}'. See: {COMMAND} models list"))
+}
+
+async fn manage_models(action: ModelAction) -> Result<()> {
+    match action {
+        ModelAction::List { json: true } => {
+            println!("{}", serde_json::to_string_pretty(models::MODELS)?);
+        }
+        ModelAction::List { json: false } => {
+            for m in models::MODELS {
+                let state = if models::is_installed(m) { "installed" } else { "" };
+                println!("{:<24} {:>5} MB  {:<10} {}", m.name, m.download_mb, state, m.languages.join(" "));
+            }
+        }
+        ModelAction::Download { name } => {
+            let model = match name {
+                Some(name) => find_model(&name)?,
+                None => models::choose(&Config::load()?)?,
+            };
+            fetch(model).await?;
+        }
+        ModelAction::Remove { name } => models::remove(find_model(&name)?)?,
+    }
+    Ok(())
+}
+
+async fn fetch(model: &models::Model) -> Result<()> {
+    if models::is_installed(model) {
+        println!("Model {} is ready.", model.name);
+        return Ok(());
+    }
+    println!("Downloading {} ({} MB, {})", model.name, model.download_mb, model.licence);
+    let mut shown = 0;
+    models::download(model, |done, total| {
+        let percent = done * 100 / total.max(1);
+        if percent >= shown + 10 {
+            shown = percent - percent % 10;
+            println!("{shown}%");
+        }
+    })
+    .await?;
+    println!("Model {} is ready.", model.name);
+    Ok(())
+}
+
+fn demo() -> Result<()> {
+    let config = Config::load()?;
+    let overlay = Overlay::default();
+    let remote = overlay.clone();
+    std::thread::spawn(move || {
+        for (status, seconds) in [
+            (Status::Listening, 4.0),
+            (Status::HandsFree, 4.0),
+            (Status::Working, 2.0),
+            (Status::Done, 1.2),
+            (Status::Listening, 1.2),
+            (Status::Failed, 2.2),
+        ] {
+            remote.set(status);
+            for i in 0..(seconds * 50.0) as u32 {
+                let t = i as f32 / 50.0;
+                remote.level.set((t * 11.0).sin().max(0.0) * (0.6 + 0.4 * (t * 2.3).sin()));
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        remote.quit();
+    });
+    let reduced = config.overlay.reduced_motion.unwrap_or_else(platform::reduced_motion);
+    overlay.run(true, config.overlay.scale, reduced);
+    Ok(())
+}
