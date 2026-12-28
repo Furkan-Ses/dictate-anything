@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use block2::RcBlock;
+use objc2::msg_send;
 use objc2::rc::autoreleasepool;
 use objc2::runtime::{AnyClass, Bool};
-use objc2::msg_send;
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWorkspace};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFMachPort, CFNumber, CFRetained, CFRunLoop, CFString,
@@ -18,8 +18,9 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
-    CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType, CGPreflightListenEventAccess,
-    CGRequestListenEventAccess, CGWindowListCopyWindowInfo, CGWindowListOption,
+    CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
+    CGPreflightListenEventAccess, CGRequestListenEventAccess, CGWindowListCopyWindowInfo,
+    CGWindowListOption,
 };
 use objc2_foundation::{NSRange, NSString};
 use tokio::sync::mpsc::UnboundedSender;
@@ -257,10 +258,7 @@ pub fn watch_keys(trigger: Trigger, keys: UnboundedSender<KeyEdge>) -> Result<()
                 }
             }
             let tap = Tap {
-                keys: Keys {
-                    code,
-                    held: false,
-                },
+                keys: Keys { code, held: false },
                 send: keys,
                 port: None,
             };
@@ -329,11 +327,12 @@ fn focused_pid() -> Option<i32> {
 
 /// The owner of the frontmost normal window. Needs no permission.
 fn front_window_pid() -> Option<i32> {
-    let options = CGWindowListOption::OptionOnScreenOnly
-        | CGWindowListOption::ExcludeDesktopElements;
+    let options =
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
     let list = CGWindowListCopyWindowInfo(options, 0)?;
     // SAFETY: the window list is an array of dictionaries with string keys.
-    let list = unsafe { CFRetained::cast_unchecked::<CFArray<CFDictionary<CFString, CFType>>>(list) };
+    let list =
+        unsafe { CFRetained::cast_unchecked::<CFArray<CFDictionary<CFString, CFType>>>(list) };
     let number = |window: &CFDictionary<CFString, CFType>, key: &str| {
         window
             .get(&CFString::from_str(key))?
@@ -495,7 +494,21 @@ fn reported_state(newer_than: SystemTime) -> Option<Permissions> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
-fn permission_check(name: &'static str, allowed: bool, who: &str, pane: &str, title: &str) -> Check {
+fn permission_check(
+    name: &'static str,
+    allowed: bool,
+    reported: bool,
+    pane: &str,
+    title: &str,
+) -> Check {
+    let (who, entry) = if reported {
+        ("the background app", "Dictate Anything")
+    } else {
+        (
+            "this terminal (the background app is not installed or not running)",
+            "your terminal app",
+        )
+    };
     if allowed {
         return Check::ok(name, format!("allowed for {who}"));
     }
@@ -503,8 +516,8 @@ fn permission_check(name: &'static str, allowed: bool, who: &str, pane: &str, ti
         name,
         format!("not allowed for {who}"),
         format!(
-            "System Settings > Privacy & Security > {title}, switch on Dictate Anything (after an \
-             update, remove it there and add it again): \
+            "System Settings > Privacy & Security > {title}, switch on {entry} (after an update, \
+             remove it there and add it again): \
              open \"x-apple.systempreferences:com.apple.preference.security?{pane}\""
         ),
     )
@@ -513,39 +526,32 @@ fn permission_check(name: &'static str, allowed: bool, who: &str, pane: &str, ti
 /// What must be allowed or installed on this system.
 pub fn checks(_config: &Config) -> Vec<Check> {
     let installed = installed_executable().ok().filter(|p| p.exists());
-    let own = installed.as_deref().is_some_and(is_current_exe);
-    let reported = (installed.is_some() && !own)
-        .then(|| reported_state(SystemTime::now() - Duration::from_secs(10)))
-        .flatten();
-    let who = match (&installed, reported) {
-        (_, Some(_)) => "the background app",
-        _ if own => "the background app",
-        (Some(_), None) => {
-            "this terminal (the background app is not running, so its own state is unknown)"
-        }
-        (None, _) => "this terminal (the background app is not installed)",
-    };
-    let state = reported.unwrap_or_else(|| autoreleasepool(|_| permissions()));
+    // Permissions belong to the process asking, so the installed app's own report comes first.
+    let report = installed
+        .as_ref()
+        .and_then(|_| reported_state(SystemTime::now() - Duration::from_secs(10)));
+    let reported = report.is_some();
+    let state = report.unwrap_or_else(|| autoreleasepool(|_| permissions()));
 
     let mut all = vec![
         permission_check(
             "accessibility",
             state.accessibility,
-            who,
+            reported,
             "Privacy_Accessibility",
             "Accessibility",
         ),
         permission_check(
             "input",
             state.input_monitoring,
-            who,
+            reported,
             "Privacy_ListenEvent",
             "Input Monitoring",
         ),
         permission_check(
             "mic access",
             state.microphone == 3,
-            who,
+            reported,
             "Privacy_Microphone",
             "Microphone",
         ),
@@ -553,7 +559,7 @@ pub fn checks(_config: &Config) -> Vec<Check> {
     if state.microphone == 0 {
         all[2] = Check::failed(
             "mic access",
-            format!("not asked yet for {who}"),
+            "not asked yet",
             format!("hold the key once and click Allow, or run: {COMMAND} service install"),
         );
     }
@@ -722,21 +728,19 @@ fn write_bundle(app: &Path) -> Result<()> {
     if is_current_exe(&executable) {
         return Ok(());
     }
-    let bytes = std::fs::read(&source)
-        .with_context(|| format!("cannot read {}", source.display()))?;
+    let bytes =
+        std::fs::read(&source).with_context(|| format!("cannot read {}", source.display()))?;
     let mut hasher = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(&(&bytes, info_plist()), &mut hasher);
     let stamp = format!("{:016x}", std::hash::Hasher::finish(&hasher));
     let stamp_path = app.join("Contents/Resources/source-stamp");
-    let signed = run_tool(
-        "/usr/bin/codesign",
-        &["--verify".as_ref(), app.as_os_str()],
-    );
+    let signed = run_tool("/usr/bin/codesign", &["--verify".as_ref(), app.as_os_str()]);
     if signed.is_ok() && std::fs::read_to_string(&stamp_path).is_ok_and(|s| s == stamp) {
         return Ok(());
     }
     if app.exists() {
-        std::fs::remove_dir_all(app).with_context(|| format!("cannot replace {}", app.display()))?;
+        std::fs::remove_dir_all(app)
+            .with_context(|| format!("cannot replace {}", app.display()))?;
     }
     std::fs::create_dir_all(app.join("Contents/MacOS"))?;
     std::fs::create_dir_all(app.join("Contents/Resources"))?;
@@ -853,7 +857,10 @@ mod tests {
             held: false,
         };
         let flags = CGEventType::FlagsChanged;
-        assert_eq!(keys.edge(flags, 61, 0x40, false), Some(KeyEdge::TriggerDown));
+        assert_eq!(
+            keys.edge(flags, 61, 0x40, false),
+            Some(KeyEdge::TriggerDown)
+        );
         assert_eq!(keys.edge(flags, 61, 0x40, false), None);
         assert_eq!(keys.edge(flags, 58, 0x60, false), Some(KeyEdge::OtherDown));
         assert_eq!(keys.edge(flags, 61, 0x20, false), Some(KeyEdge::TriggerUp));

@@ -100,7 +100,9 @@ impl Window for Surface {
                     | NSWindowCollectionBehavior::Stationary
                     | NSWindowCollectionBehavior::IgnoresCycle,
             );
-            let view = panel.contentView().context("the window has no content view")?;
+            let view = panel
+                .contentView()
+                .context("the window has no content view")?;
             view.setWantsLayer(true);
             let layer = view.layer().context("the window has no layer")?;
             Ok(Self {
@@ -114,10 +116,7 @@ impl Window for Surface {
     }
 
     fn scale(&self) -> f32 {
-        autoreleasepool(|_| {
-            self.target()
-                .map_or(1.0, |s| s.backingScaleFactor() as f32)
-        })
+        autoreleasepool(|_| self.target().map_or(1.0, |s| s.backingScaleFactor() as f32))
     }
 
     fn present(&mut self, frame: &Frame) -> Result<()> {
