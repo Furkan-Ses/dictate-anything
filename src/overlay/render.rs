@@ -197,7 +197,9 @@ impl Animator {
     fn level_at(&self, u: f32) -> f32 {
         // Averaged over a few moments, or a sudden syllable would show as a corner in the lines.
         let at = |back: f32| {
-            let pos = (u.abs() * 0.34 / HISTORY_STEP + back).min((HISTORY - 2) as f32);
+            // Rounded in the middle, where both halves meet, or a loud syllable shows as a corner.
+            let away = u.hypot(0.12) - 0.12;
+            let pos = (away * 0.34 / HISTORY_STEP + back).min((HISTORY - 2) as f32);
             let i = pos as usize;
             self.history[i] + (self.history[i + 1] - self.history[i]) * pos.fract()
         };

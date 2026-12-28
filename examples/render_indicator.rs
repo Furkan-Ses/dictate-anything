@@ -1,6 +1,6 @@
 //! Writes the indicator animation as raw premultiplied RGBA frames at 60 per second.
 //! docs/indicator.webp is made with it:
-//! `cargo run --release --example render_indicator -- 2 | python3 docs/make_indicator.py`
+//! `cargo run --release --example render_indicator -- 4 | python3 docs/make_indicator.py`
 use std::io::Write;
 
 use dictate_anything::overlay::render::{Animator, Status};
@@ -9,10 +9,9 @@ fn main() {
     let scale = std::env::args()
         .nth(1)
         .and_then(|s| s.parse().ok())
-        .unwrap_or(2.0);
+        .unwrap_or(4.0);
     let script = [
-        (Status::Listening, 3.2),
-        (Status::HandsFree, 2.6),
+        (Status::Listening, 5.6),
         (Status::Working, 1.3),
         (Status::Done, 1.4),
     ];

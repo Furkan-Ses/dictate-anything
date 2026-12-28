@@ -1,16 +1,12 @@
 # dictate-anything
 
-<img src="docs/parrot.webp" width="360" alt="Cartoon of a parrot on a keyboard key: what it says turns into typed text">
+<img src="docs/indicator.webp" width="640" alt="The recording indicator: a ribbon of thin lines that moves with your voice while you speak, then pulls taut into a blue line while the last words arrive">
 
 Free, open-source voice dictation for Linux, macOS and Windows. Hold a key, talk, and the words appear at your cursor in any app, while you speak. Speech to text runs offline on your computer or in the cloud with your own key. Your AI coding agent can set it up for you.
 
 [![CI](https://github.com/Furkan-Ses/dictate-anything/actions/workflows/ci.yml/badge.svg)](https://github.com/Furkan-Ses/dictate-anything/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Furkan-Ses/dictate-anything)](https://github.com/Furkan-Ses/dictate-anything/releases)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
-
-<picture>
-  <img src="docs/indicator.webp" width="480" alt="The recording indicator at the bottom of the screen: it follows your voice while you speak, shows that it is working, then confirms that the text was typed">
-</picture>
 
 ## Install
 
