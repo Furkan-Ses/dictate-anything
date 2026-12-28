@@ -66,9 +66,9 @@ dictate hotkey ctrl+super   # choose; the running program restarts with it
 | Linux | `ctrl+super` | For keyboards without a right Ctrl; text appears when you let go |
 | macOS | `right_option` (default) | One key; text appears while you speak |
 | macOS | `right_cmd` or `ctrl+cmd` | Text appears when you let go |
-| Windows | `right_ctrl` (default) | One key that is rarely used on its own |
-| Windows | `ctrl+win` | For keyboards without a right Ctrl |
-| Windows | `f9` | No modifier; the focused app sees it too |
+| Windows | `right_ctrl` (default) | One key; text appears when you let go |
+| Windows | `ctrl+win` | For keyboards without a right Ctrl; text appears when you let go |
+| Windows | `f9` | Text appears while you speak; the focused app does not see the key |
 
 All names and rules: [docs/configuration.md](docs/configuration.md#hotkey).
 

@@ -163,6 +163,9 @@ fn quietest(samples: &[f32]) -> usize {
 
 fn decode(recognizer: &OfflineRecognizer, samples: &[f32]) -> Result<String> {
     let stream = recognizer.create_stream();
+    // Whisper only: the defaults (6 a second, half the context) drop the end of fast speech.
+    stream.set_option("max_tokens_per_second", "20");
+    stream.set_option("max_context_tokens", "-1");
     stream.accept_waveform(SAMPLE_RATE as i32, samples);
     recognizer.decode(&stream);
     let result = stream

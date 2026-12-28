@@ -314,14 +314,14 @@ const SUGGESTIONS: &[(&str, &str)] = if cfg!(target_os = "macos") {
     ]
 } else if cfg!(windows) {
     &[
+        ("right_ctrl", "the default; text appears when you let go"),
         (
-            "right_ctrl",
-            "the default; one key that is rarely used on its own",
+            "ctrl+win",
+            "works on keyboards without a right Ctrl; text appears when you let go",
         ),
-        ("ctrl+win", "works on keyboards without a right Ctrl"),
         (
             "f9",
-            "one key that is no modifier; the focused app sees it too",
+            "text appears while you speak; the focused app does not see the key",
         ),
     ]
 } else {
