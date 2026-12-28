@@ -1,6 +1,6 @@
 # dictate-anything
 
-<img src="docs/parrot.webp" width="360" alt="Cartoon of a parrot on a keyboard key: what it says turns into typed text">
+<img src="docs/dictating.webp" width="480" alt="Cartoon of a person leaning back with their feet up and talking: the words flow into a window as typed text">
 
 Free, open-source voice dictation for Linux, macOS and Windows. Hold a key, talk, and the words appear at your cursor in any app, while you speak. Speech to text runs offline on your computer or in the cloud with your own key. Your AI coding agent can set it up for you.
 
