@@ -166,7 +166,7 @@ pub struct Converter {
 
 impl Converter {
     pub fn new(rate: u32, channels: usize) -> Self {
-        let step = f64::from(rate) / f64::from(SAMPLE_RATE);
+        let step = f64::from(rate.max(1)) / f64::from(SAMPLE_RATE);
         let cutoff = (1.0 / step).min(1.0) * 0.95;
         let reach = (12.0 / cutoff).ceil() as usize;
         Self {
@@ -258,7 +258,7 @@ pub fn read_wav(bytes: &[u8]) -> Result<Vec<i16>> {
     while let (Some(id), Some(size)) = (bytes.get(at..at + 4), u32_at(at + 4)) {
         let body = at + 8;
         match id {
-            b"fmt " => {
+            b"fmt " if size >= 16 => {
                 format = Some((
                     u16_at(body),
                     u16_at(body + 2),
@@ -409,5 +409,22 @@ mod tests {
             read_wav(&float_wav).is_err(),
             "non-PCM WAV must be rejected"
         );
+
+        // Truncated fmt chunk (< 16 bytes) must not read into the following chunk.
+        let mut short_fmt = Vec::new();
+        short_fmt.extend(b"RIFF");
+        short_fmt.extend(60u32.to_le_bytes());
+        short_fmt.extend(b"WAVEfmt ");
+        short_fmt.extend(8u32.to_le_bytes());
+        short_fmt.extend([1, 0, 1, 0]);
+        short_fmt.extend(16_000u32.to_le_bytes());
+        short_fmt.extend(b"data");
+        short_fmt.extend(16u32.to_le_bytes());
+        short_fmt.extend([0u8; 16]);
+        assert!(read_wav(&short_fmt).is_err());
+
+        // Zero sample rate passed directly to Converter::new must not loop infinitely.
+        let mut zero = Converter::new(0, 1);
+        let _ = zero.push(&[0.0; 64]);
     }
 }

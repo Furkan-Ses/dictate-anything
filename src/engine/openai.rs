@@ -35,6 +35,9 @@ fn is_loopback(url: &reqwest::Url) -> bool {
 
 /// Checks `openai.url` before sending API keys or audio, requiring HTTPS except on loopback.
 fn endpoint(base: &str, suffix: &str) -> Result<String> {
+    if base.chars().any(char::is_control) {
+        bail!("openai: invalid openai.url. Check the settings");
+    }
     let parsed = reqwest::Url::parse(base)
         .with_context(|| format!("openai: invalid openai.url '{base}'. Check the settings"))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -55,7 +58,10 @@ fn endpoint(base: &str, suffix: &str) -> Result<String> {
     if parsed.host_str().is_none() {
         bail!("openai: openai.url has no host. Check the settings");
     }
-    Ok(format!("{}/{suffix}", base.trim_end_matches('/')))
+    Ok(format!(
+        "{}/{suffix}",
+        parsed.as_str().trim_end_matches('/')
+    ))
 }
 
 fn form(config: &Config, wav: Vec<u8>) -> Form {
@@ -70,6 +76,30 @@ fn form(config: &Config, wav: Vec<u8>) -> Form {
         form = form.text("prompt", config.vocabulary.join(", "));
     }
     form
+}
+
+fn parse_response(body: &str) -> Result<String> {
+    let value: serde_json::Value = serde_json::from_str(body)
+        .context("openai: unreadable answer. Check openai.url in the settings")?;
+    let text = value["text"]
+        .as_str()
+        .context("openai: the answer has no text. Check openai.url in the settings")?;
+    Ok(text.trim().to_string())
+}
+
+#[cfg(fuzzing)]
+pub fn fuzz_endpoint(base: &str, suffix: &str) -> Result<String> {
+    endpoint(base, suffix)
+}
+
+#[cfg(fuzzing)]
+pub fn fuzz_response(body: &str) -> Result<String> {
+    parse_response(body)
+}
+
+#[cfg(fuzzing)]
+pub fn fuzz_refused(status: u16, detail: &str) -> String {
+    wire::refused(KIND, status, detail).to_string()
 }
 
 pub(crate) async fn transcribe_at(
@@ -119,12 +149,7 @@ pub(crate) async fn transcribe_at(
             return Err(wire::refused(KIND, status.as_u16(), &body));
         }
         let body = wire::read_body(KIND, response, MAX_TEXT).await?;
-        let value: serde_json::Value = serde_json::from_str(&body)
-            .context("openai: unreadable answer. Check openai.url in the settings")?;
-        let text = value["text"]
-            .as_str()
-            .context("openai: the answer has no text. Check openai.url in the settings")?;
-        return Ok(text.trim().to_string());
+        return parse_response(&body);
     }
 }
 
@@ -209,6 +234,8 @@ mod tests {
             "https://user:pass@example.com/v1",
             "https://example.com/v1?x=1",
             "https://example.com/v1#frag",
+            "\0http://[::1]/v1",
+            "https://example.com/\x1b[31mv1",
         ] {
             assert!(endpoint(bad, "models").is_err(), "{bad} must be rejected");
         }

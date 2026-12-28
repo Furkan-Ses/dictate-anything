@@ -1,0 +1,84 @@
+[package]
+name = "dictate-anything-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libfuzzer-sys = "0.4"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "io-util", "sync", "time"] }
+toml = "0.8"
+
+[dependencies.dictate-anything]
+path = ".."
+default-features = false
+
+[workspace]
+
+[[bin]]
+name = "read_wav"
+path = "fuzz_targets/read_wav.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_and_hotkey"
+path = "fuzz_targets/config_and_hotkey.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elevenlabs_msg"
+path = "fuzz_targets/elevenlabs_msg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "soniox_msg"
+path = "fuzz_targets/soniox_msg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "openai_msg"
+path = "fuzz_targets/openai_msg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipc_reader"
+path = "fuzz_targets/ipc_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "models_unpack"
+path = "fuzz_targets/models_unpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "live_typing"
+path = "fuzz_targets/live_typing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chord_and_gesture"
+path = "fuzz_targets/chord_and_gesture.rs"
+test = false
+doc = false
+bench = false

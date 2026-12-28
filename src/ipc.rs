@@ -206,6 +206,22 @@ async fn serve_at(path: &std::path::Path, calls: mpsc::UnboundedSender<Call>) ->
     Ok(())
 }
 
+#[cfg(fuzzing)]
+pub async fn fuzz_answer<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    calls: mpsc::UnboundedSender<Call>,
+) {
+    answer(stream, calls).await;
+}
+
+#[cfg(fuzzing)]
+pub async fn fuzz_exchange_io<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    request: Request,
+) -> Result<String> {
+    exchange_io(stream, request).await
+}
+
 async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, calls: mpsc::UnboundedSender<Call>) {
     let mut stream = BufReader::new(stream);
     let mut line = String::new();

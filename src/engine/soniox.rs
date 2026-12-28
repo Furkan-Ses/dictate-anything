@@ -10,7 +10,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Audio, MAX_TEXT, SAMPLE_RATE, Update, wire};
+use super::{Audio, MAX_MESSAGES, MAX_STREAM_BYTES, MAX_TEXT, SAMPLE_RATE, Update, wire};
 use crate::config::{Config, EngineKind, api_key};
 
 const URL: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
@@ -72,6 +72,78 @@ fn bytes(samples: &[i16]) -> Message {
     Message::binary(bytes)
 }
 
+#[derive(Default)]
+struct StreamState {
+    text: String,
+    guess: String,
+    messages: usize,
+    streamed_bytes: usize,
+}
+
+fn apply_message(
+    raw: &str,
+    state: &mut StreamState,
+    updates: &UnboundedSender<Update>,
+) -> Result<bool> {
+    state.messages += 1;
+    if state.messages > MAX_MESSAGES {
+        bail!("soniox: too many messages from the service");
+    }
+    let response = serde_json::from_str::<Response>(raw)
+        .map_err(|_| anyhow!("soniox: unreadable answer from the service"))?;
+    if let Some(code) = response.error_code {
+        return Err(wire::refused(KIND, code, &response.error_message));
+    }
+    let mut update = Update {
+        utterance_done: response.finished,
+        ..Update::default()
+    };
+    for token in response.tokens {
+        match token.text.as_str() {
+            "<end>" | "<fin>" => update.utterance_done = true,
+            t if token.is_final => update.confirmed.push_str(t),
+            t => update.tentative.push_str(t),
+        }
+        if state
+            .text
+            .len()
+            .saturating_add(update.confirmed.len())
+            .saturating_add(update.tentative.len())
+            > MAX_TEXT
+        {
+            bail!("soniox: the answer is too long");
+        }
+    }
+    state.streamed_bytes = state
+        .streamed_bytes
+        .saturating_add(update.confirmed.len())
+        .saturating_add(update.tentative.len());
+    if state.streamed_bytes > MAX_STREAM_BYTES {
+        bail!("soniox: the answer is too long");
+    }
+    state.text.push_str(&update.confirmed);
+    state.guess.clone_from(&update.tentative);
+    if !updates.is_closed() {
+        let _ = updates.send(update);
+    }
+    Ok(response.finished)
+}
+
+#[cfg(fuzzing)]
+pub fn fuzz_messages(frames: &[&str]) -> Result<String> {
+    let (updates, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = StreamState::default();
+    for raw in frames {
+        let finished = apply_message(raw, &mut state, &updates)?;
+        assert!(state.text.len().saturating_add(state.guess.len()) <= MAX_TEXT);
+        assert!(state.streamed_bytes <= MAX_STREAM_BYTES);
+        if finished {
+            break;
+        }
+    }
+    Ok(state.text + &state.guess)
+}
+
 async fn transcribe_at(
     url: &str,
     key: &str,
@@ -85,7 +157,7 @@ async fn transcribe_at(
     let socket = wire::connect(KIND, url, "authorization", &bearer).await?;
     let (mut sink, mut stream) = socket.split();
     sink.send(start_message(config)).await.map_err(|_| lost())?;
-    let (mut text, mut guess) = (String::new(), String::new());
+    let mut state = StreamState::default();
     let mut heard = false;
     let mut deadline: Option<Instant> = None;
     loop {
@@ -112,38 +184,12 @@ async fn transcribe_at(
                 }
             }
             received = stream.next() => {
-                let response = match received {
-                    Some(Ok(Message::Text(t))) => serde_json::from_str::<Response>(&t)
-                        .map_err(|_| anyhow!("soniox: unreadable answer from the service"))?,
+                let raw = match received {
+                    Some(Ok(Message::Text(t))) => t,
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Err(lost()),
                     Some(Ok(_)) => continue,
                 };
-                if let Some(code) = response.error_code {
-                    return Err(wire::refused(KIND, code, &response.error_message));
-                }
-                let mut update = Update {
-                    utterance_done: response.finished,
-                    ..Update::default()
-                };
-                for token in response.tokens {
-                    match token.text.as_str() {
-                        "<end>" | "<fin>" => update.utterance_done = true,
-                        t if token.is_final => update.confirmed.push_str(t),
-                        t => update.tentative.push_str(t),
-                    }
-                    if text
-                        .len()
-                        .saturating_add(update.confirmed.len())
-                        .saturating_add(update.tentative.len())
-                        > MAX_TEXT
-                    {
-                        bail!("soniox: the answer is too long");
-                    }
-                }
-                text.push_str(&update.confirmed);
-                guess.clone_from(&update.tentative);
-                let _ = updates.send(update);
-                if response.finished {
+                if apply_message(&raw, &mut state, &updates)? {
                     break;
                 }
             }
@@ -155,7 +201,7 @@ async fn transcribe_at(
         }
     }
     let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
-    Ok(text + &guess)
+    Ok(state.text + &state.guess)
 }
 
 #[cfg(test)]
@@ -245,6 +291,25 @@ mod tests {
                 "w".repeat(64 * 1024)
             );
             for _ in 0..20 {
+                if s.send(Message::text(chunk.clone())).await.is_err() {
+                    return;
+                }
+            }
+            while s.next().await.is_some() {}
+        })
+        .await;
+        let err = run(&url, 100).await.0.unwrap_err().to_string();
+        assert!(err.contains("too long"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn non_final_token_flood_is_rejected() {
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            let chunk = format!(
+                r#"{{"tokens":[{{"text":"{}","is_final":false}}]}}"#,
+                "p".repeat(128 * 1024)
+            );
+            for _ in 0..200 {
                 if s.send(Message::text(chunk.clone())).await.is_err() {
                     return;
                 }
