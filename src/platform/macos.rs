@@ -355,6 +355,11 @@ fn front_window_pid() -> Option<i32> {
         .and_then(|w| number(&w, "kCGWindowOwnerPID"))
 }
 
+/// Identifies the focused app, so typing can stop when the user moves to another one.
+pub fn focused_app() -> Option<String> {
+    autoreleasepool(|_| focused_pid().or_else(front_window_pid)).map(|pid| pid.to_string())
+}
+
 /// Types into whatever has the focus. Used from one thread.
 pub struct Typist;
 
@@ -362,11 +367,6 @@ impl Typist {
     pub fn new(_config: &Config) -> Result<Self> {
         // Permissions are checked while typing: they can be granted while the program runs.
         Ok(Self)
-    }
-
-    /// Identifies the focused app, so typing can stop when the user moves to another one.
-    pub fn focused_app(&self) -> Option<String> {
-        autoreleasepool(|_| focused_pid().or_else(front_window_pid)).map(|pid| pid.to_string())
     }
 
     /// False while a key the user holds would turn the text into shortcuts.

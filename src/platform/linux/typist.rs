@@ -1,3 +1,4 @@
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -50,7 +51,6 @@ pub struct Typist {
     saved: [Option<Saved>; 2],
     pasted: String,
     pasted_at: Option<Instant>,
-    x11: Option<(RustConnection, u32, u32)>,
 }
 
 /// Drops only the saved clipboard entry when fallback `copy()` intentionally leaves text there,
@@ -77,6 +77,8 @@ fn press(device: &mut VirtualDevice) -> std::io::Result<()> {
     device.emit(&[key(KeyCode::KEY_INSERT, 0), key(KeyCode::KEY_LEFTSHIFT, 0)])
 }
 
+static X11: LazyLock<Option<(RustConnection, u32, u32)>> = LazyLock::new(active_window_source);
+
 fn active_window_source() -> Option<(RustConnection, u32, u32)> {
     let (conn, screen) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots.get(screen)?.root;
@@ -87,6 +89,27 @@ fn active_window_source() -> Option<(RustConnection, u32, u32)> {
         .ok()?
         .atom;
     Some((conn, root, atom))
+}
+
+/// Identifies the focused app, so typing can stop when the user moves to another one.
+pub fn focused_app() -> Option<String> {
+    // Wayland windows are not visible here: the property is then empty, giving None.
+    let (conn, root, active) = X11.as_ref()?;
+    let window = conn
+        .get_property(false, *root, *active, AtomEnum::WINDOW, 0, 1)
+        .ok()?
+        .reply()
+        .ok()?
+        .value32()?
+        .next()
+        .filter(|&w| w != 0)?;
+    let class = conn
+        .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
+        .ok()?
+        .reply()
+        .ok()?
+        .value;
+    (!class.is_empty()).then(|| String::from_utf8_lossy(&class).into_owned())
 }
 
 impl Typist {
@@ -116,29 +139,7 @@ impl Typist {
             saved: [None, None],
             pasted: String::new(),
             pasted_at: None,
-            x11: active_window_source(),
         })
-    }
-
-    /// Identifies the focused app, so typing can stop when the user moves to another one.
-    pub fn focused_app(&self) -> Option<String> {
-        // Wayland windows are not visible here: the property is then empty, giving None.
-        let (conn, root, active) = self.x11.as_ref()?;
-        let window = conn
-            .get_property(false, *root, *active, AtomEnum::WINDOW, 0, 1)
-            .ok()?
-            .reply()
-            .ok()?
-            .value32()?
-            .next()
-            .filter(|&w| w != 0)?;
-        let class = conn
-            .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
-            .ok()?
-            .reply()
-            .ok()?
-            .value;
-        (!class.is_empty()).then(|| String::from_utf8_lossy(&class).into_owned())
     }
 
     /// False while a key the user holds would turn the text into shortcuts.

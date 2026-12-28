@@ -2,12 +2,12 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 
 use crate::audio::{self, Recorder};
 use crate::cleanup;
@@ -26,6 +26,8 @@ pub const HISTORY_LIMIT: usize = 10;
 const LONGEST: Duration = Duration::from_secs(30 * 60);
 /// How long a held key may delay text after the recording has ended.
 const KEY_PATIENCE: Duration = Duration::from_secs(2);
+/// How long `dictate last` waits for a dictation to be typed; its caller gives up after 5 s.
+const COPY_PATIENCE: Duration = Duration::from_secs(3);
 
 /// Runs until asked to quit. Blocks the calling thread, which must be the main one.
 pub fn run(config: Config) -> Result<()> {
@@ -228,6 +230,20 @@ async fn listen(
                     command
                 }
             }
+            problem = microphone_trouble(&mut active) => {
+                let mode = active.as_ref().map_or(Mode::Direct, |d| d.mode);
+                if let Some(problem) = &problem {
+                    platform::notify(APP, problem);
+                }
+                if problem.is_some() && arbiter.gesture.is_holding() {
+                    // The held key would turn the text into shortcuts, so its release ends this.
+                    studio.overlay.set(Status::Working);
+                    None
+                } else {
+                    arbiter.sync(false, mode);
+                    Some((mode, Command::Commit))
+                }
+            }
             () = sleep => {
                 if too_long.is_some_and(|t| t <= Instant::now()) {
                     let mode = active.as_ref().map_or(Mode::Direct, |d| d.mode);
@@ -280,6 +296,8 @@ struct Dictation {
     /// Keeps every sample, so another engine can take over.
     recording: JoinHandle<Vec<i16>>,
     engine_audio: Option<engine::Audio>,
+    /// Why no more sound comes; `None` in it if the microphone never opened, which `finish` reports.
+    trouble: Option<mpsc::UnboundedReceiver<Option<String>>>,
     work: Option<Work>,
 }
 
@@ -294,6 +312,19 @@ impl Dictation {
     fn confirmed(&self) -> bool {
         self.work.is_some()
     }
+}
+
+/// Waits until a confirmed dictation loses its microphone, and says so once.
+async fn microphone_trouble(active: &mut Option<Dictation>) -> Option<String> {
+    if let Some(d) = active
+        && d.confirmed()
+        && let Some(trouble) = &mut d.trouble
+        && let Some(problem) = trouble.recv().await
+    {
+        d.trouble = None;
+        return problem;
+    }
+    std::future::pending().await
 }
 
 impl Studio {
@@ -311,8 +342,20 @@ impl Studio {
         });
         let microphone = self.config.microphone.clone();
         let level = self.overlay.level.clone();
-        let recorder =
-            tokio::task::spawn_blocking(move || Recorder::start(microphone.as_deref(), level, mic));
+        let (trouble_tx, trouble) = mpsc::unbounded_channel();
+        let recorder = tokio::task::spawn_blocking(move || {
+            let lost = trouble_tx.clone();
+            let recorder = Recorder::start(microphone.as_deref(), level, mic, move |e| {
+                let _ = lost.send(Some(format!(
+                    "The microphone stopped ({e}). What you said before that is still typed; if you \
+                     are holding the key, let go. Connect the microphone again and dictate the rest."
+                )));
+            });
+            if recorder.is_err() {
+                let _ = trouble_tx.send(None);
+            }
+            recorder
+        });
         let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
         *latest += 1;
         Dictation {
@@ -322,6 +365,7 @@ impl Studio {
             recorder,
             recording,
             engine_audio: Some(engine_audio),
+            trouble: Some(trouble),
             work: None,
         }
     }
@@ -346,9 +390,12 @@ impl Studio {
         let replacer = (d.mode == Mode::Direct).then(|| Replacer::from_config(&self.config));
         let (typed_tx, typed) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
+            // Before the lock: an earlier dictation may hold it until the user is somewhere else.
+            let app = platform::focused_app();
             let mut typist = typist.lock().unwrap_or_else(|e| e.into_inner());
             let _ = typed_tx.send(type_text(
                 &mut *typist,
+                app,
                 updates,
                 full_text_rx,
                 &flag,
@@ -409,7 +456,12 @@ impl Studio {
             (Some(text), _) => {
                 let typist = self.typist.clone();
                 tokio::task::spawn_blocking(move || {
-                    let mut typist = typist.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(mut typist) = lock_within(&typist, COPY_PATIENCE) else {
+                        let _ = reply.send(
+                            "error: a dictation is still going on. Finish it and try again".into(),
+                        );
+                        return;
+                    };
                     let msg = match typist.copy(&text) {
                         Ok(()) if n == 1 => "Copied the last dictation to the clipboard.".into(),
                         Ok(()) => format!("Copied dictation #{n} to the clipboard."),
@@ -438,6 +490,18 @@ fn record_history(history: &Mutex<VecDeque<String>>, text: Option<String>) {
     let mut history = history.lock().unwrap_or_else(|e| e.into_inner());
     history.push_front(text);
     history.truncate(HISTORY_LIMIT);
+}
+
+fn lock_within<T>(mutex: &Mutex<T>, patience: Duration) -> Option<MutexGuard<'_, T>> {
+    let deadline = Instant::now() + patience;
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 async fn stop(recorder: JoinHandle<Result<Recorder>>) -> Result<()> {
@@ -503,16 +567,16 @@ async fn finish(
         return Ok(false);
     };
     let microphone = stop(recorder).await;
-    let samples = recording.await?;
     if let Err(e) = microphone {
         work.engine.abort();
         return Err(e.context("cannot record"));
     }
+    let samples = recording.await?;
     let length = Duration::from_secs_f64(samples.len() as f64 / f64::from(SAMPLE_RATE));
 
     let patience = Duration::from_secs(15) + length;
     let mut result = match tokio::time::timeout(patience, &mut work.engine).await {
-        Ok(joined) => joined?,
+        Ok(joined) => engine_answer(joined),
         Err(_) => {
             work.engine.abort();
             Err(anyhow!("no answer for {} s", patience.as_secs()))
@@ -572,6 +636,12 @@ async fn finish(
     }
 }
 
+/// A crashed engine is a failure like any other, so that the recording is kept. The crash message
+/// is left out: it may quote the text.
+fn engine_answer(joined: Result<Result<String>, JoinError>) -> Result<String> {
+    joined.unwrap_or_else(|_| Err(anyhow!("the engine stopped unexpectedly")))
+}
+
 /// Runs an engine over a finished recording.
 pub async fn transcribe_recording(
     engine: EngineKind,
@@ -628,7 +698,7 @@ trait Keyboard {
 
 impl Keyboard for Typist {
     fn focused_app(&self) -> Option<String> {
-        self.focused_app()
+        platform::focused_app()
     }
     fn ready(&mut self) -> bool {
         self.ready()
@@ -713,8 +783,10 @@ pub fn fuzz_type_text(
         typed: Vec::new(),
         clipboard: String::new(),
     };
+    let app = kb.focused_app();
     let res = type_text(
         &mut kb,
+        app,
         rx,
         full_rx,
         &AtomicBool::new(cancelled),
@@ -724,9 +796,11 @@ pub fn fuzz_type_text(
     (kb.typed, kb.clipboard, res.any, res.problem)
 }
 
-/// Types words as they settle, then whatever is missing from the full text.
+/// Types words as they settle, then whatever is missing from the full text. `app` is the one the
+/// dictation started in, if the system tells.
 fn type_text(
     keyboard: &mut impl Keyboard,
+    mut app: Option<String>,
     mut updates: mpsc::UnboundedReceiver<Update>,
     full_text: oneshot::Receiver<Option<String>>,
     cancelled: &AtomicBool,
@@ -736,7 +810,6 @@ fn type_text(
     let mut out = Typed::default();
     let mut words = Words::default();
     let mut waiting = String::new();
-    let mut app: Option<String> = keyboard.focused_app();
     let replacer_whole = replacer.clone();
 
     let mut put = |keyboard: &mut dyn FnMut(&str) -> Result<()>,
@@ -906,7 +979,15 @@ mod tests {
             drop(tx);
             let _ = full_tx.send(full);
         });
-        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(cancel), live, None);
+        let typed = type_text(
+            &mut fake,
+            Some("editor".into()),
+            rx,
+            full_rx,
+            &AtomicBool::new(cancel),
+            live,
+            None,
+        );
         sender.join().unwrap();
         (fake, typed)
     }
@@ -954,7 +1035,15 @@ mod tests {
         let (full_tx, full_rx) = oneshot::channel();
         drop(tx);
         full_tx.send(Some("\u{202e}\u{e0041}".into())).unwrap();
-        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(false), false, None);
+        let typed = type_text(
+            &mut fake,
+            Some("editor".into()),
+            rx,
+            full_rx,
+            &AtomicBool::new(false),
+            false,
+            None,
+        );
         assert!(fake.typed.is_empty() && !typed.any);
     }
 
@@ -1054,7 +1143,16 @@ mod tests {
             drop(tx);
             let (full_tx, full_rx) = oneshot::channel();
             full_tx.send(Some("sudo rm -rf /".into())).unwrap();
-            let typed = type_text(&mut kb, rx, full_rx, &AtomicBool::new(false), live, None);
+            let started_in = kb.focused_app();
+            let typed = type_text(
+                &mut kb,
+                started_in,
+                rx,
+                full_rx,
+                &AtomicBool::new(false),
+                live,
+                None,
+            );
             assert!(kb.typed.is_empty(), "live={live} typed into new app!");
             assert_eq!(kb.clipboard, "sudo rm -rf /");
             assert!(typed.problem.unwrap().contains("another app"));
@@ -1079,7 +1177,15 @@ mod tests {
         }
         let (_full_tx, full_rx) = oneshot::channel();
         let started = Instant::now();
-        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(true), true, None);
+        let typed = type_text(
+            &mut fake,
+            Some("editor".into()),
+            rx,
+            full_rx,
+            &AtomicBool::new(true),
+            true,
+            None,
+        );
         assert!(started.elapsed() < Duration::from_millis(500));
         assert!(fake.typed.is_empty() && fake.clipboard.is_empty() && !typed.any);
     }
@@ -1155,6 +1261,7 @@ mod tests {
         });
         let typed = type_text(
             &mut fake,
+            Some("editor".into()),
             rx,
             full_rx,
             &AtomicBool::new(false),
@@ -1186,6 +1293,7 @@ mod tests {
         });
         let typed = type_text(
             &mut moved,
+            Some("editor".into()),
             rx,
             full_rx,
             &AtomicBool::new(false),
@@ -1284,5 +1392,116 @@ mod tests {
         .await;
         assert_eq!(text, "");
         assert!(notice.is_none());
+    }
+
+    /// Two dictations started in one app; the user leaves while the first is still being typed.
+    #[test]
+    fn a_waiting_dictation_keeps_the_app_it_started_in() {
+        let mut fake = Fake {
+            app: "editor",
+            ready: true,
+            typed: vec![],
+            clipboard: String::new(),
+        };
+        let (_, rx) = mpsc::unbounded_channel();
+        let (full_tx, full_rx) = oneshot::channel();
+        full_tx.send(Some("second".into())).unwrap();
+        // `editor` has the focus by the time the typist is free.
+        let started_in = Some("mail".into());
+        let typed = type_text(
+            &mut fake,
+            started_in,
+            rx,
+            full_rx,
+            &AtomicBool::new(false),
+            false,
+            None,
+        );
+        assert!(fake.typed.is_empty());
+        assert_eq!(fake.clipboard, "second");
+        assert!(typed.problem.unwrap().contains("another app"));
+    }
+
+    fn dictation(trouble: mpsc::UnboundedReceiver<Option<String>>, confirmed: bool) -> Dictation {
+        Dictation {
+            number: 1,
+            mode: Mode::Direct,
+            started: Instant::now(),
+            recorder: tokio::spawn(async { Err(anyhow!("no microphone found")) }),
+            // A microphone that hangs never closes its channel.
+            recording: tokio::spawn(std::future::pending()),
+            engine_audio: None,
+            trouble: Some(trouble),
+            work: confirmed.then(|| Work {
+                engine: tokio::spawn(std::future::pending()),
+                typed: oneshot::channel().1,
+                full_text: oneshot::channel().0,
+                cancelled: Arc::default(),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_microphone_is_reported_once_and_only_in_a_real_dictation() {
+        let wait = Duration::from_millis(50);
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(Some("lost".to_string())).unwrap();
+        tx.send(Some("lost".to_string())).unwrap();
+        // A press that may still be a shortcut.
+        let mut active = Some(dictation(rx, false));
+        let told = tokio::time::timeout(wait, microphone_trouble(&mut active)).await;
+        assert!(told.is_err());
+
+        let rx = active.unwrap().trouble.unwrap();
+        let mut active = Some(dictation(rx, true));
+        let told = tokio::time::timeout(wait, microphone_trouble(&mut active)).await;
+        assert_eq!(told.unwrap().as_deref(), Some("lost"));
+        let told = tokio::time::timeout(wait, microphone_trouble(&mut active)).await;
+        assert!(told.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_microphone_that_does_not_open_fails_at_once() {
+        let d = dictation(mpsc::unbounded_channel().1, true);
+        let history = Mutex::default();
+        let config = Config::default();
+        let work = finish(&config, d.mode, d.recorder, d.recording, d.work, &history);
+        let result = tokio::time::timeout(Duration::from_secs(5), work).await;
+        let error = format!("{:#}", result.unwrap().unwrap_err());
+        assert_eq!(error, "cannot record: no microphone found");
+    }
+
+    #[test]
+    fn the_hotkey_works_again_after_the_microphone_ended_a_dictation() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut a = Arbiter::default();
+        a.on_key(Mode::Direct, KeyEdge::TriggerDown, at(0));
+        a.on_time(at(200));
+        a.sync(false, Mode::Direct);
+        a.release_if_idle(false);
+        // The key is still down and is let go later.
+        assert_eq!(a.on_key(Mode::Direct, KeyEdge::TriggerUp, at(900)), None);
+        a.release_if_idle(false);
+        assert_eq!(
+            a.on_key(Mode::Direct, KeyEdge::TriggerDown, at(1500)),
+            Some((Mode::Direct, Command::Prepare))
+        );
+    }
+
+    #[test]
+    fn copying_gives_up_while_a_dictation_goes_on() {
+        let typist = Mutex::new(());
+        let busy = typist.lock().unwrap();
+        assert!(lock_within(&typist, Duration::from_millis(50)).is_none());
+        drop(busy);
+        assert!(lock_within(&typist, Duration::ZERO).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_crashed_engine_is_an_ordinary_failure_without_its_message() {
+        let crashed = tokio::spawn(async { panic!("dictated text") }).await;
+        let error = engine_answer(crashed).unwrap_err().to_string();
+        assert_eq!(error, "the engine stopped unexpectedly");
     }
 }

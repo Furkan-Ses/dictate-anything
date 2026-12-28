@@ -60,6 +60,10 @@ See [languages.md](languages.md).
 
 `dictate doctor` lists them. `dictate config set microphone "<name>"`, then `dictate service install`.
 
+## The microphone stopped, or cannot be opened
+
+The dictation ends and a notification says why. What you said before that is still typed; if you are holding the key, let go of it first. Connect the microphone again, or choose another one as above, and dictate the rest.
+
 ## `dictate` is not found
 
 Linux and macOS: add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile. Windows: open a new terminal.

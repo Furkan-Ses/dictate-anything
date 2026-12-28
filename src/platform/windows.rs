@@ -319,6 +319,14 @@ fn close_own_console() {
     }
 }
 
+/// Identifies the focused app, so typing can stop when the user moves to another one.
+pub fn focused_app() -> Option<String> {
+    let (window, process) = foreground()?;
+    // SAFETY: a stale window handle only makes the call return null.
+    let owner = unsafe { GetAncestor(window, GA_ROOTOWNER) };
+    Some(format!("{process}:{:x}", owner.0 as usize))
+}
+
 /// Types into whatever has the focus. Used from one thread.
 pub struct Typist {
     /// Keys that must be up before text can be typed.
@@ -347,14 +355,6 @@ impl Typist {
             }
         }
         Ok(Self { modifiers })
-    }
-
-    /// Identifies the focused app, so typing can stop when the user moves to another one.
-    pub fn focused_app(&self) -> Option<String> {
-        let (window, process) = foreground()?;
-        // SAFETY: a stale window handle only makes the call return null.
-        let owner = unsafe { GetAncestor(window, GA_ROOTOWNER) };
-        Some(format!("{process}:{:x}", owner.0 as usize))
     }
 
     /// False while a key the user holds would turn the text into shortcuts.
@@ -908,7 +908,7 @@ mod tests {
         let window = edit_box();
         eprintln!("step: typing");
         let mut typist = Typist::new(&Config::default()).unwrap();
-        assert!(typist.focused_app().is_some());
+        assert!(focused_app().is_some());
         assert!(typist.ready());
         typist.type_text(&format!("{text}\n")).unwrap();
         pump(1000);

@@ -8,6 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::config::COMMAND;
 use crate::engine::SAMPLE_RATE;
 
 /// Loudness from 0 to 1 for the indicator, written by the audio thread.
@@ -35,6 +36,7 @@ impl Recorder {
         microphone: Option<&str>,
         level: Level,
         samples: UnboundedSender<Vec<i16>>,
+        lost: impl Fn(String) + Send + 'static,
     ) -> Result<Self> {
         let wanted = microphone.map(str::to_string);
         let (stop, stopped) = mpsc::channel::<()>();
@@ -43,7 +45,7 @@ impl Recorder {
         let thread = std::thread::Builder::new()
             .name("microphone".into())
             .spawn(
-                move || match open(wanted.as_deref(), level.clone(), samples) {
+                move || match open(wanted.as_deref(), level.clone(), samples, lost) {
                     Ok(stream) => {
                         let _ = ready_tx.send(Ok(()));
                         let _ = stopped.recv();
@@ -57,7 +59,7 @@ impl Recorder {
             )?;
         ready
             .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| anyhow!("the microphone does not answer"))??;
+            .map_err(|_| anyhow!("the microphone does not answer. Reconnect it and try again"))??;
         Ok(Self {
             stop: Some(stop),
             thread: Some(thread),
@@ -83,7 +85,23 @@ fn find_device(wanted: Option<&str>) -> Result<cpal::Device> {
     };
     host.input_devices()?
         .find(|d| device_name(d) == wanted)
-        .with_context(|| format!("microphone '{wanted}' is not connected"))
+        .with_context(|| {
+            format!(
+                "microphone '{wanted}' is not connected. Connect it, or use the system's default: \
+                 {COMMAND} config set microphone none, then {COMMAND} service install"
+            )
+        })
+}
+
+/// Whether no more sound comes after this error.
+fn ends_recording(error: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind::{DeviceBusy, DeviceChanged, RealtimeDenied, StreamInvalidated, Xrun};
+    match error {
+        Xrun | DeviceBusy | DeviceChanged | RealtimeDenied => false,
+        // On Windows it means another default microphone; the recording goes on with the old one.
+        StreamInvalidated => !cfg!(windows),
+        _ => true,
+    }
 }
 
 fn device_name(device: &cpal::Device) -> String {
@@ -116,6 +134,7 @@ fn open(
     wanted: Option<&str>,
     level: Level,
     samples: UnboundedSender<Vec<i16>>,
+    lost: impl Fn(String) + Send + 'static,
 ) -> Result<cpal::Stream> {
     let device = find_device(wanted)?;
     let config = device
@@ -131,7 +150,12 @@ fn open(
             let _ = samples.send(out);
         }
     };
-    let on_error = |e| tracing::warn!("microphone: {e}");
+    let on_error = move |e: cpal::Error| {
+        tracing::warn!("microphone: {e}");
+        if ends_recording(e.kind()) {
+            lost(e.to_string());
+        }
+    };
     let stream_config = config.config();
     macro_rules! stream {
         ($sample:ty, $to_f32:expr) => {{
@@ -343,6 +367,13 @@ mod tests {
             .sum::<f32>()
             / s.len() as f32)
             .sqrt()
+    }
+
+    #[test]
+    fn only_a_lost_microphone_ends_the_recording() {
+        assert!(ends_recording(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(!ends_recording(cpal::ErrorKind::Xrun));
+        assert!(!ends_recording(cpal::ErrorKind::DeviceChanged));
     }
 
     #[test]

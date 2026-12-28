@@ -6,4 +6,4 @@ mod typist;
 
 pub use keys::watch_keys;
 pub use system::{checks, install_service, notify, reduced_motion, uninstall_service};
-pub use typist::Typist;
+pub use typist::{Typist, focused_app};
