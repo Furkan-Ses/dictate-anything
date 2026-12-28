@@ -1,0 +1,89 @@
+# Engines
+
+An engine turns speech into text. Set it with `dictate setup --engine <name>` or `dictate config set engine <name>` (then `dictate service install` to restart).
+
+| Name | Runs | Live text | Cost |
+|---|---|---|---|
+| `elevenlabs` | ElevenLabs cloud | yes | free plan and subscriptions |
+| `soniox` | Soniox cloud | yes | paid |
+| `openai` | a server you choose | no, text arrives at the end | depends on the server |
+| `local` | your computer | depends on the model | free |
+
+The suggested engine is ElevenLabs. The built-in default is `local`, because it needs no account.
+
+## ElevenLabs
+
+The free monthly allowance is enough for everyday use for most people, and there is a subscription if you need more. Allowances and prices change, so check the [pricing page](https://elevenlabs.io/pricing/api) for the current numbers.
+
+Before you rely on the free plan: it [does not include a commercial licence and asks for attribution](https://help.elevenlabs.io/hc/en-us/articles/13313564601361-Can-I-publish-the-content-I-generate-on-the-platform) when you publish content made with it.
+
+### Get an ElevenLabs key
+
+1. [Sign up](https://elevenlabs.io/app/sign-up).
+2. Open [API Keys](https://elevenlabs.io/app/developers/api-keys) (also in the sidebar).
+3. Create a new key. Restrict it: allow only **Speech to Text**.
+4. Set a **credit limit** for the key, so that a leaked key cannot use more than that.
+5. Copy the key and store it:
+
+```sh
+dictate key set elevenlabs
+dictate setup --engine elevenlabs --language en
+```
+
+Button names on their site may differ slightly; their [API key guide](https://elevenlabs.io/docs/overview/administration/workspaces/api-keys) describes the options.
+
+## Soniox
+
+Create a key in the [Soniox console](https://console.soniox.com) and check [their pricing](https://soniox.com/pricing).
+
+```sh
+dictate key set soniox
+dictate setup --engine soniox --language en
+```
+
+## OpenAI-compatible servers, including Groq
+
+Works with any server that offers `/audio/transcriptions`. The default is [Groq](https://console.groq.com/keys), which has a free plan with [rate limits](https://console.groq.com/docs/rate-limits).
+
+```sh
+dictate key set openai
+dictate setup --engine openai --language en
+```
+
+Another server:
+
+```sh
+dictate config set openai.url https://example.com/v1
+dictate config set openai.model your-model-name
+dictate service install
+```
+
+## Offline models
+
+No key, and no network after the download.
+
+```sh
+dictate models list                 # names, sizes, languages, what is installed
+dictate models download             # the model that fits your languages
+dictate models download <name>
+dictate config set local.model <name>   # or "auto"
+dictate models remove <name>
+```
+
+<!-- BENCHMARK -->
+
+Each model has its own licence, shown when it is downloaded.
+
+## API keys
+
+`dictate key set <engine>` reads the key from standard input, so it does not end up in your shell history. `dictate key remove <engine>` deletes it. The environment variables `ELEVENLABS_API_KEY`, `SONIOX_API_KEY` and `OPENAI_API_KEY` take precedence over stored keys; a program started at login may not see variables from your shell, so prefer `key set`.
+
+## Fallback
+
+A second engine can take over when the first fails before any text was typed:
+
+```sh
+dictate config set fallback local
+dictate models download
+dictate service install
+```

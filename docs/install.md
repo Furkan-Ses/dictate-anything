@@ -1,0 +1,96 @@
+# Install
+
+## Installer (recommended)
+
+Linux (x86_64, aarch64) and macOS (Apple silicon, Intel):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.sh | sh
+```
+
+Windows (x86_64), in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.ps1 | iex
+```
+
+The installer downloads the latest release, checks its SHA-256 and installs to `~/.local/bin`, or on Windows to `%LOCALAPPDATA%\Programs\dictate-anything` (added to your user PATH). No `sudo`. Run it again to update.
+
+Install and set up in one go:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.sh | sh -s -- --engine local --language en
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.ps1))) --engine local --language en
+```
+
+| Variable | Meaning |
+|---|---|
+| `DICTATE_VERSION` | Install a certain version, for example `0.1.0` |
+| `DICTATE_INSTALL_DIR` | Install into another folder |
+| `DICTATE_BASE_URL` | Download from another releases address (mirrors, testing) |
+
+With `curl ... | sh`, put the variable on the `sh` side: `curl -fsSL <address> | DICTATE_VERSION=0.1.0 sh`.
+
+## By hand
+
+From the [releases page](https://github.com/Furkan-Ses/dictate-anything/releases) download `dictate-anything-<version>-<target>.tar.gz` (or `.zip`) and `SHA256SUMS`, verify, unpack, and put `dictate` somewhere on your PATH.
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing        # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
+```
+
+Releases of the public repository also carry a build provenance attestation:
+
+```sh
+gh attestation verify <archive> --repo Furkan-Ses/dictate-anything
+```
+
+## Build from source
+
+You need [Rust](https://rustup.rs) (the minimum version is `rust-version` in `Cargo.toml`), a C toolchain and a network connection: the build downloads the prebuilt speech library.
+
+| System | Also needed |
+|---|---|
+| Debian, Ubuntu | `sudo apt install build-essential pkg-config libasound2-dev` |
+| Fedora | `sudo dnf install gcc pkg-config alsa-lib-devel` |
+| macOS | `xcode-select --install` |
+| Windows | Visual Studio Build Tools with the C++ workload |
+
+```sh
+git clone https://github.com/Furkan-Ses/dictate-anything
+cd dictate-anything
+cargo install --locked --path .
+```
+
+On Windows, first set `$env:RUSTFLAGS = "-C target-feature=+crt-static"`.
+
+To build without the offline engine (cloud engines only), add `--no-default-features`.
+
+## Set up and verify
+
+```sh
+dictate setup --engine local --language en
+dictate doctor
+```
+
+`setup` saves the settings, downloads the model if needed, starts the program now and at every login, and runs the checks. For a cloud engine see [engines.md](engines.md).
+
+## Uninstall
+
+1. Stop it and remove it from login: `dictate service uninstall`
+2. Delete the program:
+   - Linux, macOS: `rm ~/.local/bin/dictate`
+   - Windows: delete `%LOCALAPPDATA%\Programs\dictate-anything` and remove it from your user PATH
+   - Built from source: `cargo uninstall dictate-anything`
+3. Optionally delete settings, keys, models and the last failed recording:
+
+| System | Settings and keys | Models and recordings |
+|---|---|---|
+| Linux | `~/.config/dictate-anything` | `~/.local/share/dictate-anything` |
+| macOS | `~/Library/Application Support/dictate-anything` | same folder |
+| Windows | `%APPDATA%\dictate-anything` | `%LOCALAPPDATA%\dictate-anything` |
+
+Also remove any permission you granted for it in your system settings, and revoke API keys you no longer use on the provider's site.
