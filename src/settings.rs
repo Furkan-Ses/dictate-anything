@@ -47,6 +47,9 @@ const FILES: &[(&str, &str, &str)] = &[
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
                       base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MAX_BODY: usize = 256 * 1024;
+/// How long a request may take to arrive, and how many are answered at once.
+const PATIENCE: Duration = Duration::from_secs(10);
+const MAX_CONNECTIONS: usize = 32;
 /// A page in a background tab may be put to sleep, so this is generous.
 const FORGOTTEN: Duration = Duration::from_secs(15 * 60);
 /// Loading the page again must arrive within this after leaving it.
@@ -127,12 +130,14 @@ fn open_browser(address: &str) -> bool {
     } else {
         Command::new("xdg-open")
     };
-    config::clear_key_env(&mut command)
+    let child = config::clear_key_env(&mut command)
         .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn();
+    child
+        .map(|mut child| std::thread::spawn(move || child.wait()))
         .is_ok()
 }
 
@@ -180,22 +185,28 @@ impl Page {
     }
 
     async fn serve(self: Arc<Self>, listener: TcpListener) {
+        let places = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
-                    let Ok((stream, peer)) = accepted else { continue };
+                    let Ok((stream, peer)) = accepted else {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue;
+                    };
                     if !same_user(peer, SocketAddr::from(([127, 0, 0, 1], self.port))) {
                         continue;
                     }
+                    let Ok(place) = places.clone().try_acquire_owned() else { continue };
                     let page = self.clone();
                     tokio::spawn(async move {
+                        let _place = place;
                         let service = service_fn(move |request| {
                             let page = page.clone();
                             async move { Ok::<_, std::convert::Infallible>(page.answer(request).await) }
                         });
                         let _ = hyper::server::conn::http1::Builder::new()
                             .timer(TokioTimer::new())
-                            .header_read_timeout(Duration::from_secs(10))
+                            .header_read_timeout(PATIENCE)
                             .keep_alive(false)
                             .serve_connection(TokioIo::new(stream), service)
                             .await;
@@ -234,7 +245,11 @@ impl Page {
         if request.method() != Method::POST || !allowed {
             return reply(StatusCode::FORBIDDEN, "text/plain", "forbidden");
         }
-        let Ok(body) = Limited::new(request.into_body(), MAX_BODY).collect().await else {
+        let body = Limited::new(request.into_body(), MAX_BODY).collect();
+        let Ok(body) = tokio::time::timeout(PATIENCE, body).await else {
+            return reply(StatusCode::REQUEST_TIMEOUT, "text/plain", "too slow");
+        };
+        let Ok(body) = body else {
             return as_json(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 &json!({ "error": "that is too much text" }),
@@ -249,7 +264,13 @@ impl Page {
             *ticket = None;
             return as_json(StatusCode::OK, &json!({ "secret": self.secret }));
         }
-        *lock(&self.ends) = Instant::now() + FORGOTTEN;
+        {
+            // A last sign of life that was on its way does not undo closing the page.
+            let mut ends = lock(&self.ends);
+            if path != "/api/alive" || *ends > Instant::now() + LEFT {
+                *ends = Instant::now() + FORGOTTEN;
+            }
+        }
         // On its own, so that closing the page does not stop a save half way.
         let page = self.clone();
         let done = tokio::spawn(async move { page.call(&path, body).await }).await;
@@ -496,8 +517,12 @@ fn given_keys(keys: &Value) -> Result<BTreeMap<&'static str, Option<String>>> {
     };
     keys.iter()
         .map(|(name, key)| {
-            let key = key.as_str().map(config::check_key).transpose()?;
-            Ok((named(name)?.name(), key.map(str::to_owned)))
+            let key = match key {
+                Value::Null => None,
+                Value::String(key) => Some(config::check_key(key)?.to_owned()),
+                _ => bail!("a key is text"),
+            };
+            Ok((named(name)?.name(), key))
         })
         .collect()
 }
@@ -643,6 +668,10 @@ mod tests {
         let known = [host, ("x-dictate", &*page.secret)];
         assert_eq!(send(&page, "POST", "/api/close", &known, "").await.0, 200);
         assert_eq!(send(&page, "POST", "/api/nothing", &known, "").await.0, 400);
+        // Closing holds, unless the page is loaded again.
+        send(&page, "POST", "/api/close", &known, "").await;
+        send(&page, "POST", "/api/alive", &known, "").await;
+        assert!(*lock(&page.ends) <= Instant::now() + LEFT);
         let big = "x".repeat(MAX_BODY + 1);
         assert_eq!(send(&page, "POST", "/api/save", &known, &big).await.0, 413);
     }
@@ -669,6 +698,40 @@ mod tests {
         assert_eq!(owner(&row("01"), at(0x1F90), at(80)), Some(1001));
         assert_eq!(owner(&row("01"), at(80), at(0x1F90)), None);
         assert_eq!(owner(&row("06"), at(0x1F90), at(80)), None);
+    }
+
+    struct Never;
+
+    impl Body for Never {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_never_ends_is_dropped() {
+        let page = Page::new(1234).unwrap();
+        let request = Request::post("/api/open")
+            .header("host", "127.0.0.1:1234")
+            .header("x-dictate", "open")
+            .body(Never)
+            .unwrap();
+        assert_eq!(page.answer(request).await.status(), 408);
+    }
+
+    #[test]
+    fn only_null_removes_a_key() {
+        assert_eq!(
+            given_keys(&json!({ "openai": null })).unwrap()["openai"],
+            None
+        );
+        assert!(given_keys(&json!({ "openai": 123 })).is_err());
     }
 
     #[test]

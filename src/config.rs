@@ -674,6 +674,9 @@ impl Config {
         if let Some(l) = self.languages.iter().find(|l| !is_code(l)) {
             bail!("'{l}' is not a language code. Examples: en, de, tr");
         }
+        if !self.overlay.scale.is_finite() || self.overlay.scale <= 0.0 {
+            bail!("overlay.scale must be a number above 0, for example 1.5");
+        }
         endpoint("openai", "openai.url", &self.openai.url, "")?;
         if let Some(url) = self.cleanup.url() {
             endpoint("cleanup", "cleanup.url", url, "")?;
@@ -917,6 +920,8 @@ mod tests {
         assert_eq!(c.languages, ["en", "tr"]);
         assert!(c.set("languages", "turkish").is_err());
         assert!(c.set("languages", "en-US").is_err());
+        assert!(c.set("overlay.scale", "nan").is_err());
+        assert!(c.set("overlay.scale", "0").is_err());
         assert_eq!(c.vocabulary, ["Kubernetes"]);
         assert_eq!(c.overlay.scale, 1.5);
         assert!(!c.live);
