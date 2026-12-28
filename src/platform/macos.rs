@@ -778,6 +778,13 @@ fn write_bundle(app: &Path) -> Result<()> {
     )
 }
 
+/// Whether the program is set up to start at login and runs that way, so that `install_service`
+/// only restarts it.
+pub fn service_active() -> bool {
+    agent_path().is_ok_and(|p| p.exists())
+        && launchctl(&["print", &format!("{}/{BUNDLE_ID}", domain())]).is_ok()
+}
+
 /// Starts the program at login and now. Running it again updates the installation.
 pub fn install_service() -> Result<()> {
     let app = app_path()?;

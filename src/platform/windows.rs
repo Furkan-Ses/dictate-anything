@@ -668,6 +668,12 @@ fn stop_running() -> Result<()> {
     Ok(())
 }
 
+/// Whether the program is set up to start at login and runs that way, so that `install_service`
+/// only restarts it.
+pub fn service_active() -> bool {
+    registry_text(RUN_KEY, PCWSTR(HSTRING::from(APP).as_ptr())).is_some()
+}
+
 /// Starts the program at login and now. Running it again updates the installation.
 pub fn install_service() -> Result<()> {
     let program = std::env::current_exe().context("cannot find this program")?;
