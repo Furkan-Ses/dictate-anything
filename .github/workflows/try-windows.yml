@@ -15,6 +15,10 @@ jobs:
         with:
           cache-on-failure: true
       - run: rustc --version
+      - shell: bash
+        run: |
+          sh packaging/fetch-sherpa.sh x86_64-pc-windows-msvc "$RUNNER_TEMP/sherpa"
+          echo "SHERPA_ONNX_ARCHIVE_DIR=$RUNNER_TEMP/sherpa" >> "$GITHUB_ENV"
       - name: clippy
         run: cargo clippy --all-targets -- -D warnings
       - run: cargo fmt --check
@@ -75,6 +79,69 @@ jobs:
           $bmp.Save("$pwd\login.png")
           & $exe toggle; Start-Sleep 1; & $exe cancel
           Stop-Process -Id $p.Id
+          exit 0
+      - name: pipe and replacing files
+        timeout-minutes: 4
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $exe = "$pwd\target\debug\dictate.exe"
+          function check($ok, $what) { if (-not $ok) { throw "FAILED: $what" }; "PASS: $what" }
+          $first = Start-Process $exe run -PassThru -WindowStyle Hidden
+          Start-Sleep 4
+          $status = & $exe status
+          check ($LASTEXITCODE -eq 0 -and $status -eq 'idle') "status through the pipe: $status"
+          $second = & $exe run 2>&1 | Out-String
+          check ($LASTEXITCODE -ne 0 -and $second -match 'already running') "second start refused: $second"
+          Stop-Process -Id $first.Id
+          $settings = & $exe config path
+          $keys = Join-Path (Split-Path $settings) 'credentials.toml'
+          & $exe config set live false; check ($LASTEXITCODE -eq 0) 'settings written'
+          & $exe config set live true; check ($LASTEXITCODE -eq 0) 'settings replaced'
+          check ((Get-Content $settings -Raw) -match 'live = true') 'new settings on disk'
+          # Verification fails on purpose (nothing listens there); the key is stored before it.
+          & $exe config set openai.url http://127.0.0.1:9/v1
+          'placeholder-one' | & $exe key set openai 2>&1
+          check ((Get-Content $keys -Raw) -match 'placeholder-one') 'key file written'
+          'placeholder-two' | & $exe key set openai 2>&1
+          check ((Get-Content $keys -Raw) -match 'placeholder-two') 'key file replaced'
+          & $exe key remove openai; check ((Get-Content $keys -Raw) -notmatch 'placeholder') 'key removed'
+          check (@(Get-ChildItem (Split-Path $settings) -Force -Filter '.*tmp*').Count -eq 0) 'no temporary file left'
+          exit 0
+      - name: installer
+        timeout-minutes: 4
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          function check($ok, $what) { if (-not $ok) { throw "FAILED: $what" }; "PASS: $what" }
+          $site = "$env:RUNNER_TEMP\site"
+          New-Item -ItemType Directory -Force "$site\latest\download" | Out-Null
+          $name = 'dictate-anything-x86_64-pc-windows-msvc.zip'
+          Compress-Archive target\debug\dictate.exe "$site\latest\download\$name"
+          $hash = (Get-FileHash "$site\latest\download\$name").Hash.ToLower()
+          Set-Content "$site\latest\download\SHA256SUMS" "$hash  $name"
+          $server = Start-Process python -ArgumentList "-m http.server 8765 --bind 127.0.0.1 --directory `"$site`"" -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+          $before = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+          $kind = if ($null -ne $before) { $key.GetValueKind('Path') }
+          try {
+            foreach ($shell in 'powershell', 'pwsh') {
+              $key.SetValue('Path', '%USERPROFILE%\dictate-test-entry', 'ExpandString')
+              $env:DICTATE_BASE_URL = 'http://127.0.0.1:8765'
+              $env:DICTATE_INSTALL_DIR = "$env:RUNNER_TEMP\installed-$shell"
+              & $shell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+              check ($LASTEXITCODE -eq 0) "install.ps1 under $shell"
+              & $shell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+              check ($LASTEXITCODE -eq 0) "install.ps1 again under $shell"
+              $after = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+              check ($after -ceq "%USERPROFILE%\dictate-test-entry;$env:DICTATE_INSTALL_DIR") "user PATH keeps %VAR% and has the folder once: $after"
+              check ($key.GetValueKind('Path') -eq 'ExpandString') 'user PATH is still expandable'
+            }
+          } finally {
+            if ($null -ne $before) { $key.SetValue('Path', $before, $kind) } else { $key.DeleteValue('Path') }
+            Stop-Process -Id $server.Id
+          }
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()

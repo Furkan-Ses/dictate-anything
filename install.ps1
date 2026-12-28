@@ -64,11 +64,19 @@ function Install-Dictate {
     if ($LASTEXITCODE -ne 0) { throw "$exe does not start on this system; see docs/troubleshooting.md" }
     Write-Host "Installed to $exe"
 
-    $path = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (($path -split ';') -notcontains $dir) {
-        $new = if ($path) { "$($path.TrimEnd(';'));$dir" } else { $dir }
-        [Environment]::SetEnvironmentVariable('Path', $new, 'User')
-        Write-Host "Added $dir to your user PATH. Open a new terminal to use 'dictate' by name."
+    # Through the registry, so that entries such as %USERPROFILE%\bin stay as they are written.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+        $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+        if (($path -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) }) -notcontains $dir) {
+            $new = if ($path) { "$($path.TrimEnd(';'));$dir" } else { $dir }
+            $key.SetValue('Path', $new, 'ExpandString')
+            # Removing a variable that does not exist tells Windows that the environment changed.
+            [Environment]::SetEnvironmentVariable('DictatePathChanged', $null, 'User')
+            Write-Host "Added $dir to your user PATH. Open a new terminal to use 'dictate' by name."
+        }
+    } finally {
+        $key.Close()
     }
     if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
 
