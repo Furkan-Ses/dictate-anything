@@ -17,7 +17,7 @@ Settings live in `config.toml`; `dictate config path` prints where. Change them 
 | `overlay.enabled` | `true` | Show the recording indicator |
 | `overlay.scale` | `1.0` | Indicator size on top of the screen's scaling |
 | `overlay.reduced_motion` | unset | Calmer animation; unset follows the system |
-| `elevenlabs.model` | `scribe_v2_realtime` | ElevenLabs model |
+| `elevenlabs.model` | `scribe_v3_live` | ElevenLabs model |
 | `soniox.model` | `stt-rt-v6` | Soniox model |
 | `openai.url` | `https://api.groq.com/openai/v1` | Server address up to and including `/v1`. It must use `https://`; plain `http://` works only for a server on this computer (`localhost`) |
 | `openai.model` | `whisper-large-v3-turbo` | Model name on that server |
@@ -57,8 +57,8 @@ One to four keys joined by `+`, in any order: `right_ctrl`, `f9`, `ctrl+super`, 
 | `dictate toggle` | Start or finish a hands-free dictation |
 | `dictate start`, `dictate stop`, `dictate cancel` | Start, finish, discard |
 | `dictate status` | Idle or recording |
-| `dictate transcribe <file> [--engine E]` | Turn a 16-bit WAV file into text |
-| `dictate transcribe --last [--engine E]` | Retry the last dictation that failed |
+| `dictate transcribe <file> [--engine E] [--model M]` | Turn a 16-bit WAV file into text |
+| `dictate transcribe --last [--engine E] [--model M]` | Retry the last dictation that failed |
 | `dictate key set E`, `dictate key remove E` | Store or delete an API key |
 | `dictate config show`, `dictate config set N V`, `dictate config path` | Settings |
 | `dictate models list [--json]` | Offline models |

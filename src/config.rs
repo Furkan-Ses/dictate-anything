@@ -121,7 +121,7 @@ pub struct ElevenLabsConfig {
 impl Default for ElevenLabsConfig {
     fn default() -> Self {
         Self {
-            model: "scribe_v2_realtime".into(),
+            model: "scribe_v3_live".into(),
         }
     }
 }

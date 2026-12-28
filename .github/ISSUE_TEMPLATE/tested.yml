@@ -1,0 +1,32 @@
+name: I tried it
+description: Tell us how it went on your computer, also when everything worked
+labels: [tested]
+body:
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: "Windows 11 24H2, laptop / Ubuntu 24.04, GNOME on Wayland / macOS 15"
+    validations:
+      required: true
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked
+      options:
+        - label: Installing
+        - label: Holding the key and speaking
+        - label: The text appeared in the right app
+        - label: Hands-free (tapping the key twice)
+        - label: The indicator at the bottom of the screen
+        - label: It still ran after a restart
+  - type: textarea
+    id: notes
+    attributes:
+      label: What did not work, or felt wrong
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `dictate doctor --json`
+      description: It contains no API keys. It does name your microphone; edit that out if you like.
+      render: json

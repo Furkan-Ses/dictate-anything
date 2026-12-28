@@ -7,13 +7,15 @@ An engine turns speech into text. Set it with `dictate setup --engine <name>` or
 | `elevenlabs` | ElevenLabs cloud | yes | free plan and subscriptions |
 | `soniox` | Soniox cloud | yes | paid |
 | `openai` | a server you choose | no, text arrives at the end | depends on the server |
-| `local` | your computer | depends on the model | free |
+| `local` | your computer | at each pause | free |
 
 The suggested engine is ElevenLabs. The built-in default is `local`, because it needs no account.
 
 ## ElevenLabs
 
-The free monthly allowance is enough for everyday use for most people, and there is a subscription if you need more. Allowances and prices change, so check the [pricing page](https://elevenlabs.io/pricing/api) for the current numbers.
+Uses [Scribe v3 Live](https://elevenlabs.io/docs/overview/models#scribe-v3-live), their most accurate live model according to ElevenLabs. We have not measured it ourselves.
+
+On 2026-12-27 the free plan included 2.5 hours of live transcription a month, and paid use cost $0.22 an hour, plus $0.05 an hour if you set a vocabulary. This changes, so check the [pricing page](https://elevenlabs.io/pricing/api).
 
 Before you rely on the free plan: it [does not include a commercial licence and asks for attribution](https://help.elevenlabs.io/hc/en-us/articles/13313564601361-Can-I-publish-the-content-I-generate-on-the-platform) when you publish content made with it.
 

@@ -50,6 +50,9 @@ enum Command {
         last: bool,
         #[arg(long)]
         engine: Option<EngineKind>,
+        /// Use another model of that engine, this time only.
+        #[arg(long)]
+        model: Option<String>,
     },
     /// Store or remove an API key.
     Key {
@@ -179,13 +182,21 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
         Command::Stop => println!("{}", ipc::send(Request::Stop).await?),
         Command::Cancel => println!("{}", ipc::send(Request::Cancel).await?),
         Command::Status => println!("{}", ipc::send(Request::Status).await?),
-        Command::Transcribe { file, engine, .. } => {
-            let config = Config::load()?;
+        Command::Transcribe {
+            file,
+            engine,
+            model,
+            ..
+        } => {
+            let mut config = Config::load()?;
             let path = file.unwrap_or_else(session::last_failed_path);
             let bytes =
                 std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
             let samples = audio::read_wav(&bytes)?;
             let engine = engine.unwrap_or(config.engine);
+            if let Some(model) = model {
+                config.set(&format!("{}.model", engine.name()), &model)?;
+            }
             println!(
                 "{}",
                 session::transcribe_recording(engine, &config, samples)

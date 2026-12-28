@@ -76,12 +76,12 @@ All names and rules: [docs/configuration.md](docs/configuration.md#hotkey).
 
 | Engine | Where your audio goes | Text while you speak | Needs |
 |---|---|---|---|
-| `elevenlabs` (suggested) | ElevenLabs | yes | API key, free plan available |
-| `soniox` | Soniox | yes | API key, paid |
-| `openai` | Any OpenAI-compatible server, Groq by default | no | API key |
-| `local` (built-in default) | Stays on your computer | depends on the model | one model download |
+| `elevenlabs` (suggested) | ElevenLabs | yes, word by word | API key, free plan available |
+| `soniox` | Soniox | yes, word by word | API key, paid |
+| `local` (built-in default) | Stays on your computer | at each pause | one model download |
+| `openai` | Any OpenAI-compatible server, Groq by default | no, at the end | API key |
 
-**Suggested: ElevenLabs.** Its free monthly allowance is enough for everyday use for most people, and there is a subscription if you need more. Check the current allowance on their [pricing page](https://elevenlabs.io/pricing/api), because it changes. Note that the free plan [does not allow commercial use and asks for attribution](https://help.elevenlabs.io/hc/en-us/articles/13313564601361-Can-I-publish-the-content-I-generate-on-the-platform). If you dictate for work, take a paid plan or use the offline engine.
+**Suggested: live streaming with ElevenLabs.** Words appear as you say them, nothing heavy runs on your computer, and one model covers 90+ languages. The free plan includes 2.5 hours of live transcription a month (checked on 2026-12-27, about 5 minutes a day), and there are paid plans if you need more. Check the [pricing page](https://elevenlabs.io/pricing/api), because this changes. Note that the free plan [does not allow commercial use and asks for attribution](https://help.elevenlabs.io/hc/en-us/articles/13313564601361-Can-I-publish-the-content-I-generate-on-the-platform). If you dictate for work, take a paid plan or use the offline engine.
 
 ```sh
 dictate key set elevenlabs
@@ -89,6 +89,21 @@ dictate setup --engine elevenlabs --language en
 ```
 
 The program's built-in default is still the offline engine, because it works without any account. Key steps, the other engines and offline models: [docs/engines.md](docs/engines.md).
+
+**Prefer open models?** They are free, private and work without a network. The text comes at each pause instead of word by word, and speed depends on your computer.
+
+<!-- MODELS -->
+
+### Test it yourself
+
+Try any engine or model on a recording of your own:
+
+```sh
+dictate transcribe me.wav --engine local --model whisper-turbo
+dictate transcribe me.wav --engine elevenlabs
+```
+
+To get error rates, put a few recordings and what you really said in a folder and compare as many engines as you like. How to do that, and how to repeat our measurements: [benchmarks/README.md](benchmarks/README.md).
 
 ## Languages
 
@@ -107,9 +122,11 @@ Which offline model suits which language: [docs/languages.md](docs/languages.md)
 |---|---|---|
 | Ubuntu and other glibc Linux, X11 and Wayland | x86_64, aarch64 | Early release |
 | macOS | Apple silicon, Intel | Early release |
-| Windows | x86_64 | Early release |
+| Windows | x86_64 | Early release, **testers wanted** |
 
-"Early release" means the first version: not yet widely tested on real machines. Desktops differ most on Linux, especially under Wayland. `dictate doctor` tells you what is missing on yours, and [bug reports](https://github.com/Furkan-Ses/dictate-anything/issues/new/choose) are welcome.
+"Early release" means the first version: not yet widely tested on real machines. Desktops differ most on Linux, especially under Wayland. `dictate doctor` tells you what is missing on yours.
+
+**Help wanted on Windows.** So far we have run the Windows version only on a virtual machine in the cloud (Windows Server 2025). There, installing, the push-to-talk key, typing and the indicator worked. Nobody has tried it yet on a Windows 10 or 11 computer with a real keyboard and microphone, so it may behave differently on yours. If you try it, please [tell us how it went](https://github.com/Furkan-Ses/dictate-anything/issues/new?template=tested.yml), even if everything worked.
 
 ## Privacy
 
