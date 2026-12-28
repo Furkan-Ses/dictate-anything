@@ -31,7 +31,7 @@ pub struct Surface {
 fn read_scale(conn: &RustConnection) -> f32 {
     x11rb::resource_manager::new_from_default(conn)
         .ok()
-        .and_then(|db| db.get_value::<f32>("Xft.dpi", "").ok().flatten())
+        .and_then(|db| db.get_value::<f32>("Xft.dpi", "Xft.Dpi").ok().flatten())
         .map_or(1.0, |dpi| (dpi / 96.0).clamp(0.5, 4.0))
 }
 
