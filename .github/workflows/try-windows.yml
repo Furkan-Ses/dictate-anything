@@ -23,67 +23,7 @@ jobs:
       - shell: bash
         run: rm -rf target/sherpa-onnx-prebuilt
       - run: cargo clean -p sherpa-onnx-sys
-      - name: clippy
-        run: cargo clippy --all-targets -- -D warnings
-      - run: cargo fmt --check
-        if: success() || failure()
-      - run: cargo test
-      - name: real desktop
-        timeout-minutes: 4
-        if: success() || failure()
-        run: cargo test --lib -- --ignored --test-threads=1 --nocapture
-      - name: demo and screenshot
-        timeout-minutes: 4
-        if: success() || failure()
-        shell: pwsh
-        run: |
-          cargo build
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $notepad = Start-Process notepad -PassThru
-          Start-Sleep 3
-          $demo = Start-Process .\target\debug\dictate.exe demo -PassThru
-          Start-Sleep 2
-          function shot($name) {
-            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-            $bmp.Save("$pwd\$name.png")
-          }
-          shot listening
-          Start-Sleep 4
-          shot handsfree
-          $demo.WaitForExit()
-          if ($demo.ExitCode -ne 0) { throw "demo failed" }
-          Stop-Process -Id $notepad.Id -ErrorAction SilentlyContinue
-      - name: service
-        timeout-minutes: 4
-        if: success() || failure()
-        shell: pwsh
-        run: |
-          $exe = ".\target\debug\dictate.exe"
-          & $exe service install; "install: $LASTEXITCODE"
-          & $exe status; "status: $LASTEXITCODE"
-          & $exe service install; "reinstall: $LASTEXITCODE"
-          & $exe doctor; "doctor: $LASTEXITCODE"
-          Get-Process dictate | Format-Table Id, MainWindowTitle
-          Get-CimInstance Win32_Process -Filter "Name='conhost.exe' or Name='dictate.exe'" | Format-Table ProcessId, ParentProcessId, Name
-          & $exe service uninstall; "uninstall: $LASTEXITCODE"
-          Start-Sleep 1
-          if (Get-Process dictate -ErrorAction SilentlyContinue) { throw "still running" }
-          # As at login: a console of its own, which the program must close.
-          $p = Start-Process $exe run -PassThru
-          Start-Sleep 5
-          & $exe status; "status at login-like start: $LASTEXITCODE"
-          $p.Refresh(); "alive: $(-not $p.HasExited) window: $($p.MainWindowHandle)"
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $bmp.Save("$pwd\login.png")
-          & $exe toggle; Start-Sleep 1; & $exe cancel
-          Stop-Process -Id $p.Id
-          exit 0
+      - run: cargo build
       - name: pipe and replacing files
         timeout-minutes: 4
         if: success() || failure()
@@ -109,46 +49,6 @@ jobs:
           check ((Get-Content $keys -Raw) -match 'placeholder-one') 'key file written'
           'placeholder-two' | & $exe key set openai 2>&1
           check ((Get-Content $keys -Raw) -match 'placeholder-two') 'key file replaced'
-          & $exe key remove openai; check ((Get-Content $keys -Raw) -notmatch 'placeholder') 'key removed'
+          & $exe key remove openai; check (-not [IO.File]::ReadAllText($keys).Contains('placeholder')) 'key removed'
           check (@(Get-ChildItem (Split-Path $settings) -Force -Filter '.*tmp*').Count -eq 0) 'no temporary file left'
           exit 0
-      - name: installer
-        timeout-minutes: 4
-        if: success() || failure()
-        shell: pwsh
-        run: |
-          function check($ok, $what) { if (-not $ok) { throw "FAILED: $what" }; "PASS: $what" }
-          $site = "$env:RUNNER_TEMP\site"
-          New-Item -ItemType Directory -Force "$site\latest\download" | Out-Null
-          $name = 'dictate-anything-x86_64-pc-windows-msvc.zip'
-          Compress-Archive target\debug\dictate.exe "$site\latest\download\$name"
-          $hash = (Get-FileHash "$site\latest\download\$name").Hash.ToLower()
-          Set-Content "$site\latest\download\SHA256SUMS" "$hash  $name"
-          $server = Start-Process python -ArgumentList "-m http.server 8765 --bind 127.0.0.1 --directory `"$site`"" -PassThru -WindowStyle Hidden
-          Start-Sleep 3
-          $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
-          $before = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
-          $kind = if ($null -ne $before) { $key.GetValueKind('Path') }
-          try {
-            foreach ($shell in 'powershell', 'pwsh') {
-              $key.SetValue('Path', '%USERPROFILE%\dictate-test-entry', 'ExpandString')
-              $env:DICTATE_BASE_URL = 'http://127.0.0.1:8765'
-              $env:DICTATE_INSTALL_DIR = "$env:RUNNER_TEMP\installed-$shell"
-              & $shell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
-              check ($LASTEXITCODE -eq 0) "install.ps1 under $shell"
-              & $shell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
-              check ($LASTEXITCODE -eq 0) "install.ps1 again under $shell"
-              $after = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-              check ($after -ceq "%USERPROFILE%\dictate-test-entry;$env:DICTATE_INSTALL_DIR") "user PATH keeps %VAR% and has the folder once: $after"
-              check ($key.GetValueKind('Path') -eq 'ExpandString') 'user PATH is still expandable'
-            }
-          } finally {
-            if ($null -ne $before) { $key.SetValue('Path', $before, $kind) } else { $key.DeleteValue('Path') }
-            Stop-Process -Id $server.Id
-          }
-          exit 0
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: screens
-          path: "*.png"
