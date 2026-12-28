@@ -101,7 +101,11 @@ In that final message also offer, without asking a question, that they can hold 
 
 ### Optional features
 
-To add or manage word replacements, run `dictate replace "cloud code" "Claude Code"`, `dictate replace "cloud code" --remove`, or `dictate replace` to list them. To copy one of the last 10 dictations kept in memory, run `dictate last` or `dictate last 3`. To enable clean-up on a second key, run `dictate config set cleanup.hotkey <keys>`, `dictate config set cleanup.url <url>`, and `dictate config set cleanup.model <model>`, have the user run `dictate key set cleanup` in their own terminal if the server is not on localhost, then run `dictate service install` and `dictate doctor --json`.
+Offer these only if the user asks for them or names the problem they solve.
+
+- A word is always written wrong: `dictate replace "cloud code" "Claude Code"`; `dictate replace` lists them, `--remove` deletes one.
+- An earlier text is needed again: `dictate last`, or `dictate last 3` for the third last (up to 10).
+- Text should be tidied by a language model: a second key does that. Set `cleanup.url`, `cleanup.model` and `cleanup.hotkey` with `dictate config set`, then run `dictate service install` and `dictate doctor --json`. If the server is not on this computer, tell the user that the text goes there, and have them run `dictate key set cleanup` in their own terminal. Example: [docs/configuration.md](docs/configuration.md#clean-up-key).
 
 ### Uninstall
 

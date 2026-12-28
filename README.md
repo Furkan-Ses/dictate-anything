@@ -1,6 +1,6 @@
 # dictate-anything
 
-Push-to-talk voice dictation for Linux, macOS and Windows: hold a key, speak, and the text appears at your cursor.
+Push-to-talk voice dictation that types while you speak, on Linux, macOS and Windows. Hold a key, talk, and the words appear at your cursor. Your AI coding agent can set it up for you.
 
 [![CI](https://github.com/Furkan-Ses/dictate-anything/actions/workflows/ci.yml/badge.svg)](https://github.com/Furkan-Ses/dictate-anything/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Furkan-Ses/dictate-anything)](https://github.com/Furkan-Ses/dictate-anything/releases)
@@ -50,9 +50,11 @@ On Linux, a held Ctrl, Alt or Super key would turn typed text into shortcuts. Wi
 
 It types into the focused window, so you can dictate into a terminal, Claude Code, VS Code, a browser or a chat app.
 
-`dictate replace "cloud code" "Claude Code"` fixes recurring words while typing, and filler words are removed for configured languages.
-`dictate last` (or `dictate last 3`) copies a recent dictation from memory to your clipboard.
-Set `[cleanup]` in `config.toml` to bind a second key that cleans up a finished dictation through an OpenAI-compatible chat server.
+**Words it keeps getting wrong.** `dictate replace "cloud code" "Claude Code"` types the right one from then on, also while you speak. Sounds like "um" are left out for the languages you set.
+
+**Text back.** `dictate last` puts your last dictation on the clipboard, `dictate last 3` the third last. The last ten are kept in memory only, never on disk.
+
+**A second key that cleans up** (optional). Text spoken with it is not typed live. A language model of your choice first fixes punctuation, repeated words and corrections such as "Tuesday, no, Wednesday". If the model is slow, fails or answers instead of cleaning, your own words are typed. [How to set it up](docs/configuration.md#clean-up-key).
 
 ## Choose your key
 
@@ -137,7 +139,7 @@ Which offline model suits which language: [docs/languages.md](docs/languages.md)
 - **Offline engine:** audio and text stay on your computer. The network is used to download the model.
 - **Cloud engines:** audio of each dictation, your language setting and, where the engine supports it, your vocabulary are sent to the provider you chose, under their terms.
 - **Fallback:** if you set one, a failed dictation is sent to that engine too.
-- **Clean-up key:** if you configure `[cleanup]`, text dictated with that key also goes to the configured server.
+- **Clean-up key:** if you set one up, the text you dictate with that key also goes to the server you chose. It can run on your own computer.
 - A quick press that turns out not to be a dictation is not sent anywhere.
 - If a dictation fails, its recording is kept on your computer so you can retry with `dictate transcribe --last`. The next failure replaces it.
 - API keys are stored in a file in your settings folder (readable only by you on Linux and macOS) and are not printed by any command.

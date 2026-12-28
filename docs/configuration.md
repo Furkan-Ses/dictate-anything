@@ -12,10 +12,10 @@ Settings live in `config.toml`; `dictate config path` prints where. Change them 
 | `vocabulary` | empty | Names and terms to spell your way, comma separated |
 | `hotkey` | `right_ctrl`, macOS `right_alt` | Key or combination to hold, see [Hotkey](#hotkey) |
 | `live` | `true` | Type while you speak; `false` types everything at the end |
-| `remove_fillers` | `true` | Leave out filler words for languages listed in `languages` |
+| `remove_fillers` | `true` | Leave out sounds like "um", for the languages in `languages` (English, German, French, Turkish) |
 | `microphone` | unset | Microphone name as shown by `dictate doctor`; unset is the system default |
 | `replacements` | empty | Heard text to wanted text table; manage with `dictate replace` |
-| `cleanup.hotkey` | unset | Second key or combination that cleans up text before typing; unset turns it off |
+| `cleanup.hotkey` | unset | Second key that cleans up the text before typing, see [Clean-up key](#clean-up-key) |
 | `cleanup.url` | unset | OpenAI-compatible chat server up to `/v1` (`https://`, or `http://` on `localhost`) |
 | `cleanup.model` | unset | Model name on the clean-up server |
 | `overlay.enabled` | `true` | Show the recording indicator |
@@ -29,8 +29,6 @@ Settings live in `config.toml`; `dictate config path` prints where. Change them 
 | `local.threads` | `0` | Processor threads; `0` chooses by core count |
 
 `none` or an empty value clears `fallback`, `microphone`, `overlay.reduced_motion`, `cleanup.hotkey`, `cleanup.url` and `cleanup.model`.
-
-Clean-up needs all three `cleanup.*` settings and, for non-localhost servers, a key stored with `dictate key set cleanup` (or `CLEANUP_API_KEY`). `cleanup.hotkey` must differ from `hotkey` and cannot contain it or be contained in it.
 
 ## Hotkey
 
@@ -51,6 +49,24 @@ One to four keys joined by `+`, in any order: `right_ctrl`, `f9`, `ctrl+super`, 
 - On Windows, too, the key that completes a combination is not passed on, unless it is a modifier. Releasing a hotkey with `win` or `alt` in it opens no menu.
 - Linux passes every key on to the focused app and the desktop as well, so avoid combinations they already use.
 - A letter or digit means the key at its place on a US keyboard, whatever your layout prints on it.
+
+## Clean-up key
+
+A second key. What you say with it goes to a language model before it is typed. The model runs on any server with an OpenAI-compatible `/chat/completions` address: on your own computer (Ollama, LM Studio, llama.cpp) or in the cloud. With [Ollama](https://ollama.com), for example:
+
+```sh
+ollama pull gemma3:4b
+dictate config set cleanup.url http://localhost:11434/v1
+dictate config set cleanup.model gemma3:4b
+dictate config set cleanup.hotkey f9
+dictate service install
+```
+
+A server that is not on this computer also needs a key: `dictate key set cleanup`, or the variable `CLEANUP_API_KEY`.
+
+- The clean-up key must not be the same as `hotkey`, contain it or be part of it.
+- The model has 8 seconds. After that, on any error, and when its answer is not a cleaned copy of what you said, your own words are typed and a notification says why.
+- Your `vocabulary` is sent along as preferred spellings. Replacements also apply to the cleaned text.
 
 ## Commands
 

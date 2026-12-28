@@ -6,9 +6,9 @@ First version.
 
 - Push-to-talk dictation for Linux, macOS and Windows: hold to talk, tap twice for hands-free, Esc to cancel.
 - Hold any key or combination; `dictate hotkey` suggests and sets it.
-- Streaming word replacements (`dictate replace`) and language-aware filler removal for every engine.
-- In-memory history of the last 10 dictations (`dictate last [n]`).
-- Optional clean-up on a second key (`[cleanup]`) via any OpenAI-compatible chat server, with fallback to raw text.
+- Words that are always written wrong can be replaced (`dictate replace`), and sounds like "um" are left out, with every engine.
+- `dictate last` brings back one of the last ten texts. They are kept in memory only.
+- An optional second key sends the text through a language model of your choice before it is typed.
 - Engines: ElevenLabs, Soniox, OpenAI-compatible servers and offline models.
 - `setup`, `doctor`, start at login, recording indicator.
 - Installers with checksum verification.
