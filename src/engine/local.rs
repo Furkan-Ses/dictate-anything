@@ -51,17 +51,13 @@ fn threads(wanted: usize) -> i32 {
 
 fn recognizer(config: &Config) -> Result<Arc<OfflineRecognizer>> {
     let model = models::choose(config)?;
+    let language = models::language(model, config)?;
     if !models::is_installed(model) {
         bail!(
             "model {0} is not installed. Run: {COMMAND} models download {0}",
             model.name
         );
     }
-    // With several languages the model has to detect which one is spoken.
-    let language = match config.languages.as_slice() {
-        [one] => one.clone(),
-        _ => String::new(),
-    };
     let threads = threads(config.local.threads);
     let key = format!("{} {language} {threads}", model.name);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -255,6 +251,23 @@ mod tests {
         let first = s.push(&speech, true).unwrap();
         assert_eq!(first.len(), 20 * 16000 + 800);
         assert_eq!(s.finish().unwrap().len(), 8 * 16000 - 800);
+    }
+
+    #[test]
+    fn a_language_the_model_does_not_know_never_reaches_it() {
+        let refused = |model: &str, language: &str| {
+            let mut config = Config::default();
+            config.local.model = model.into();
+            config.languages = vec![language.into()];
+            recognizer(&config)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("does not know the language")
+        };
+        assert!(refused("auto", "jp"));
+        assert!(refused("whisper-small", "yue"));
+        assert!(!refused("whisper-small-not-there", "ja"));
     }
 
     /// Set DICTATE_TEST_WAV to a 16 kHz WAV file; the model must already be downloaded.

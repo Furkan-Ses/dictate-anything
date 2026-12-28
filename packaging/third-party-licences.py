@@ -39,6 +39,8 @@ for package in sorted(meta["packages"], key=lambda p: (p["name"], p["version"]))
         if file.is_file() and file.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
             out.append(f"\n--- {file.name}\n{file.read_text(encoding='utf-8', errors='replace')}")
 # The speech library and ONNX Runtime are linked into the program; the icons are in the settings page.
+# The last entries are for crates whose package has no licence file: dasp_sample, and the objc2 family
+# (one text for all its versions; it only links to the MIT text, so that follows).
 for line in (here / "native-licences.txt").read_text().splitlines():
     want, url = line.split()
     data = download(url)

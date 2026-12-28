@@ -57,7 +57,7 @@ You need [Rust](https://rustup.rs) (the minimum version is `rust-version` in `Ca
 | System | Also needed |
 |---|---|
 | Debian, Ubuntu | `sudo apt install build-essential pkg-config libasound2-dev` |
-| Fedora | `sudo dnf install gcc pkg-config alsa-lib-devel` |
+| Fedora | `sudo dnf install gcc-c++ pkg-config alsa-lib-devel` |
 | macOS | `xcode-select --install` |
 | Windows | Visual Studio Build Tools with the C++ workload |
 

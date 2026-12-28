@@ -677,6 +677,22 @@ impl Config {
         if !self.overlay.scale.is_finite() || self.overlay.scale <= 0.0 {
             bail!("overlay.scale must be a number above 0, for example 1.5");
         }
+        for l in &self.languages {
+            // Only codes that are no language at all: "se" and "kr", for example, are languages.
+            let meant = match l.as_str() {
+                "at" => "de",
+                "cn" => "zh",
+                "cz" => "cs",
+                "dk" => "da",
+                "gb" | "us" => "en",
+                "gr" => "el",
+                "jp" => "ja",
+                "ua" => "uk",
+                "vn" => "vi",
+                _ => continue,
+            };
+            bail!("'{l}' is a country, not a language. Did you mean {meant}?");
+        }
         endpoint("openai", "openai.url", &self.openai.url, "")?;
         if let Some(url) = self.cleanup.url() {
             endpoint("cleanup", "cleanup.url", url, "")?;
@@ -902,6 +918,18 @@ mod tests {
             toml::from_str::<Config>("engin = \"local\"").is_err(),
             "typos must be reported"
         );
+    }
+
+    #[test]
+    fn a_country_is_not_taken_for_a_language() {
+        let mut c = Config::default();
+        let refused = c.set("languages", "en,jp").unwrap_err().to_string();
+        assert!(refused.contains("Did you mean ja?"), "{refused}");
+        // Irish: the offline models do not know it, but a cloud engine may.
+        c.set("languages", "ga").unwrap();
+        assert!(crate::engine::models::check_language(&c).is_err());
+        c.engine = EngineKind::Soniox;
+        assert!(crate::engine::models::check_language(&c).is_ok());
     }
 
     #[test]

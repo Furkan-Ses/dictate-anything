@@ -66,6 +66,7 @@ pub async fn verify(engine: EngineKind, config: &Config) -> Result<String> {
         }
         EngineKind::Local => {
             let model = models::choose(config)?;
+            models::language(model, config)?;
             if !models::is_installed(model) {
                 anyhow::bail!(
                     "model {0} is not installed. Run: {COMMAND} models download {0}",

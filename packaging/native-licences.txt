@@ -10,3 +10,8 @@ c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 https://raw.git
 3b510150d34f248a221bb88e1d811238d6c6c18b51231822c42974c39bb07256 https://raw.githubusercontent.com/JuliaStrings/utf8proc/v2.12.0/LICENSE.md
 a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d https://raw.githubusercontent.com/csukuangfj/kaldi_native_io/v1.23.2/LICENSE
 b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57 https://raw.githubusercontent.com/lucide-icons/lucide/1.96.0/LICENSE
+e361d842da1d290351860ad6dcce2673a1e42e4f873a3ae1ff4eb92c6adaa882 https://raw.githubusercontent.com/csukuangfj/hclust-cpp/2026-02-25/LICENSE
+a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d https://raw.githubusercontent.com/csukuangfj/kaldi-hmm-gmm/v1.4.0/LICENSE
+b1d6df41ed3aa96806e74c729444d7c121d90e6660a6aed01d298e03fde475a0 https://raw.githubusercontent.com/rustaudio/sample/97c3bb9b2363c0b46ac1633858bf1054fd02a980/LICENSE-MIT
+7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54 https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md
+b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5 https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/MIT.txt
