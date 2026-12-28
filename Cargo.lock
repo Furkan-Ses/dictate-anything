@@ -556,6 +556,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "windows",
  "wl-clipboard-rs",
  "x11rb",
 ]

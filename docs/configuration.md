@@ -42,8 +42,9 @@ One to four keys joined by `+`, in any order: `right_ctrl`, `f9`, `ctrl+super`, 
 - Letters, digits, `space` and the text editing keys need `ctrl`, `alt` or `super` with them, so that normal typing keeps working.
 - Esc cancels, so it cannot be part of a hotkey.
 - macOS cannot use `caps_lock`, `scroll_lock`, `pause` or `f21` to `f24`. A combination with a key that is no modifier is not passed on to the focused app.
+- On Windows, too, the key that completes a combination is not passed on, unless it is a modifier. Releasing a hotkey with `win` or `alt` in it opens no menu.
 - Linux passes every key on to the focused app and the desktop as well, so avoid combinations they already use.
-- On Linux and macOS a letter means the key at its place on a US keyboard, whatever your layout prints on it.
+- A letter or digit means the key at its place on a US keyboard, whatever your layout prints on it.
 
 ## Commands
 
