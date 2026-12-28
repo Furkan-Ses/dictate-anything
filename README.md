@@ -81,7 +81,7 @@ All names and rules: [docs/configuration.md](docs/configuration.md#hotkey).
 | `local` (built-in default) | Stays on your computer | at each pause | one model download |
 | `openai` | Any OpenAI-compatible server, Groq by default | no, at the end | API key |
 
-**Suggested: live streaming with ElevenLabs.** Words appear as you say them, nothing heavy runs on your computer, and one model covers 90+ languages. The free plan includes 2.5 hours of live transcription a month (checked on 2026-12-27, about 5 minutes a day), and there are paid plans if you need more. Check the [pricing page](https://elevenlabs.io/pricing/api), because this changes. Note that the free plan [does not allow commercial use and asks for attribution](https://help.elevenlabs.io/hc/en-us/articles/13313564601361-Can-I-publish-the-content-I-generate-on-the-platform). If you dictate for work, take a paid plan or use the offline engine.
+**Suggested: live streaming with ElevenLabs.** Words appear as you say them, nothing heavy runs on your computer, and one model covers 90+ languages. ElevenLabs calls it their most accurate live model; we have not measured it ourselves. The free plan includes 2.5 hours of live transcription a month (checked on 2026-12-27, about 5 minutes a day), and there are paid plans if you need more. Check the [pricing page](https://elevenlabs.io/pricing/api), because this changes. Note that the free plan [does not allow commercial use and asks for attribution](https://help.elevenlabs.io/hc/en-us/articles/13313564601361-Can-I-publish-the-content-I-generate-on-the-platform). If you dictate for work, take a paid plan or use the offline engine.
 
 ```sh
 dictate key set elevenlabs

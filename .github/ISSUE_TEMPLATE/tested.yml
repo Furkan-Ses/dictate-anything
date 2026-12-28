@@ -28,5 +28,5 @@ body:
     id: doctor
     attributes:
       label: Output of `dictate doctor --json`
-      description: It contains no API keys. It does name your microphone; edit that out if you like.
+      description: It contains no API keys. It does name your microphone and may show your user name in a folder path; edit that out if you like.
       render: json
