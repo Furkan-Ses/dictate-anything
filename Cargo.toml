@@ -22,7 +22,7 @@ local = ["dep:sherpa-onnx"]
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 # Pure Rust unpacking of model archives.
 bzip2 = "0.6"
 clap = { version = "4", features = ["derive"] }
