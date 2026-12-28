@@ -39,6 +39,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", features = ["wayland-data-control"] }
+evdev = "0.13"
+wl-clipboard-rs = "0.9"
+x11rb = { version = "0.13", features = ["randr", "resource_manager", "shape"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
