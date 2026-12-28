@@ -88,6 +88,20 @@ pub fn endpoint(service: &str, setting: &str, base: &str, suffix: &str) -> Resul
     ))
 }
 
+/// The sentence inside an error answer, or the answer as it is.
+fn message(answer: &str) -> std::borrow::Cow<'_, str> {
+    let parsed = serde_json::from_str::<serde_json::Value>(answer).unwrap_or_default();
+    [
+        "/detail/message",
+        "/error/message",
+        "/message",
+        "/error_message",
+    ]
+    .iter()
+    .find_map(|path| parsed.pointer(path)?.as_str())
+    .map_or(answer.into(), |text| text.to_owned().into())
+}
+
 /// What to tell the user for a refused request.
 pub fn refused(service: &str, status: u16, detail: &str, secret: &str) -> anyhow::Error {
     let fallback_hint = if service == "cleanup" {
@@ -107,7 +121,7 @@ pub fn refused(service: &str, status: u16, detail: &str, secret: &str) -> anyhow
         500.. => "the service is having trouble. Try again in a moment".into(),
         _ => format!("the request was not accepted. Check the {service} settings"),
     };
-    let detail = safe_detail(detail, secret);
+    let detail = safe_detail(&message(detail), secret);
     anyhow!("{service}: {what} (status {status}: {detail})")
 }
 
@@ -353,6 +367,9 @@ mod tests {
 
     #[test]
     fn refused_sanitizes_control_characters_in_server_detail() {
+        let json = r#"{"detail":{"message":"Invalid API key","request_id":"f3"}}"#;
+        let err = refused("openai", 401, json, "sk_test").to_string();
+        assert!(err.ends_with("(status 401: Invalid API key)"), "{err}");
         let err = refused("openai", 401, "bad\x1b]52;c;YQ==\x07\r\nnext", "k").to_string();
         assert!(
             !err.chars().any(char::is_control),

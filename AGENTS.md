@@ -22,7 +22,9 @@ Ask exactly once, then continue without further questions:
 
 > Which languages do you dictate in, and which engine do you want: ElevenLabs (suggested; needs a free account and an API key, your audio goes to ElevenLabs, the free plan is not for commercial use) or offline (no account, audio stays on this computer, downloads a model)?
 
-Turn the languages into two-letter codes (`en`, `de`, `tr`). Other engines, if the user asks: `soniox`, `openai` (see [docs/engines.md](docs/engines.md)).
+Turn the languages into two-letter codes (`en`, `de`, `tr`). Other engines, if the user asks: `soniox` (paid, also word by word), `openai` (see [docs/engines.md](docs/engines.md)).
+
+If the user asks which model is best: [docs/engines.md](docs/engines.md) has our measured scores for the offline models and dated prices for the paid services. It has no accuracy scores for the paid ones; open the comparison linked there and tell the user what it shows today.
 
 ### 3. Install
 
@@ -97,7 +99,7 @@ Output shape (exit code 1 if anything failed):
 
 The `engine` check does not prove that a cloud key is accepted. Finish by asking the user to click into a text field, hold Right Ctrl (macOS: Right Option), say a sentence and release. Only then report success.
 
-In that final message also offer, without asking a question, that they can hold a different key or combination: `dictate hotkey` lists suggestions and `dictate hotkey <keys>` changes it.
+In that final message also offer, without asking a question, that they can hold a different key or combination: `dictate hotkey` lists suggestions and `dictate hotkey <keys>` changes it. Everything else can be changed later on a page: `dictate settings` (it opens a browser and runs until the page is closed, so do not wait for it).
 
 ### Optional features
 

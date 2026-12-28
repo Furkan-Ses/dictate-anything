@@ -12,6 +12,8 @@ use dictate_anything::platform::{self, Check};
 use dictate_anything::replace::Replacer;
 use dictate_anything::{audio, cleanup, session};
 
+mod settings;
+
 /// Push-to-talk voice dictation: hold a key, speak, and the text appears at your cursor.
 #[derive(Parser)]
 #[command(name = COMMAND, version, arg_required_else_help = true)]
@@ -75,6 +77,12 @@ enum Command {
     Key {
         #[command(subcommand)]
         action: KeyAction,
+    },
+    /// Open the settings page in your browser.
+    Settings {
+        /// Only print the address.
+        #[arg(long)]
+        no_browser: bool,
     },
     /// Read or change settings.
     Config {
@@ -319,20 +327,7 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
             action: KeyAction::Set { target },
         } => {
             config::store_key(target, &read_key(target)?)?;
-            let config = Config::load()?;
-            let status = match target {
-                KeyTarget::ElevenLabs => engine::verify(EngineKind::ElevenLabs, &config).await?,
-                KeyTarget::Soniox => engine::verify(EngineKind::Soniox, &config).await?,
-                KeyTarget::OpenAi => engine::verify(EngineKind::OpenAi, &config).await?,
-                KeyTarget::Local => unreachable!("local has no key"),
-                KeyTarget::Cleanup if config.cleanup.url().is_some() => {
-                    cleanup::verify(&config).await?
-                }
-                KeyTarget::Cleanup => {
-                    "Set cleanup.url and cleanup.model to enable clean-up.".into()
-                }
-            };
-            println!("Stored. {status}");
+            println!("Stored. {}", verify_key(target).await?);
         }
         Command::Key {
             action: KeyAction::Remove { target },
@@ -347,6 +342,7 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
                 }
             );
         }
+        Command::Settings { no_browser } => settings::run(!no_browser).await?,
         Command::Config { action } => match action {
             ConfigAction::Show => print!("{}", toml::to_string_pretty(&Config::load()?)?),
             ConfigAction::Path => println!("{}", config::config_path().display()),
@@ -416,19 +412,25 @@ fn ask(config: &mut Config, input: &mut impl BufRead, out: &mut impl Write) -> R
          \x20 1  This computer. Free, no account, your voice stays here. Downloads {megabytes} MB.\n\
          \x20 2  ElevenLabs. Words appear as you say them. Needs your own API key, and your voice\n\
          \x20    is sent to them. There is a free plan, not for commercial use.\n\
-         Choose 1 or 2 [1]: "
+         \x20 3  Soniox. The same, paid.\n\
+         Choose 1, 2 or 3 [1]: "
     );
     config.engine = loop {
         match answer(&question)?.as_str() {
             "" | "1" => break EngineKind::Local,
             "2" => break EngineKind::ElevenLabs,
-            _ => println!("Please type 1 or 2."),
+            "3" => break EngineKind::Soniox,
+            _ => println!("Please type 1, 2 or 3."),
         }
     };
-    if config.engine == EngineKind::ElevenLabs && config::api_key(config.engine).is_err() {
+    if config.engine != EngineKind::Local && config::api_key(config.engine).is_err() {
         println!(
-            "\nCreate a key that allows only Speech to Text: \
-             https://elevenlabs.io/app/developers/api-keys"
+            "\nCreate a key: {}",
+            if config.engine == EngineKind::Soniox {
+                "https://console.soniox.com"
+            } else {
+                "https://elevenlabs.io/app/developers/api-keys (allow only Speech to Text)"
+            }
         );
     }
     Ok(())
@@ -478,7 +480,8 @@ async fn setup(options: Setup) -> Result<ExitCode> {
     let code = report(&checks(&config).await, false)?;
     if code == ExitCode::SUCCESS {
         println!(
-            "\nHold {} and speak. Tap it twice for hands-free, once more to finish.",
+            "\nHold {} and speak. Tap it twice for hands-free, once more to finish.\n\
+             Change anything later: {COMMAND} settings",
             config.hotkey
         );
     }
@@ -656,6 +659,19 @@ async fn manage_replace(from: Option<String>, to: Option<String>, remove: bool) 
         (None, Some(_), _) | (_, Some(_), true) => {
             unreachable!("clap rejects <to> without <from> or with --remove")
         }
+    }
+}
+
+/// Asks the service whether the stored key works.
+async fn verify_key(target: KeyTarget) -> Result<String> {
+    let config = Config::load()?;
+    match target {
+        KeyTarget::ElevenLabs => engine::verify(EngineKind::ElevenLabs, &config).await,
+        KeyTarget::Soniox => engine::verify(EngineKind::Soniox, &config).await,
+        KeyTarget::OpenAi => engine::verify(EngineKind::OpenAi, &config).await,
+        KeyTarget::Local => unreachable!("local has no key"),
+        KeyTarget::Cleanup if config.cleanup.url().is_some() => cleanup::verify(&config).await,
+        KeyTarget::Cleanup => Ok("Set cleanup.url and cleanup.model to enable clean-up.".into()),
     }
 }
 
@@ -915,6 +931,7 @@ mod tests {
             run("tr, EN\n2\n").unwrap(),
             ("tr,en".into(), EngineKind::ElevenLabs)
         );
+        assert_eq!(run("de\n3\n").unwrap(), ("de".into(), EngineKind::Soniox));
         // A wrong answer is asked again; no answer at all changes nothing.
         assert_eq!(
             run("turkish please\nnone\ntr\n7\n1\n").unwrap(),

@@ -1,5 +1,7 @@
 # Configuration
 
+The easiest way to change settings is `dictate settings`, a page in your browser. It saves, checks a new API key and restarts the program for you.
+
 Settings live in `config.toml`; `dictate config path` prints where. Change them with `dictate config set <name> <value>`, then restart with `dictate service install`. `dictate config show` prints the current values. A missing file means all defaults; an unknown name in the file is reported as an error.
 
 ## Settings
@@ -94,6 +96,7 @@ When the two larger ones were wrong, they kept both versions ("Tuesday, Wednesda
 | Command | Does |
 |---|---|
 | `dictate setup [--engine E] [--language L] [--hotkey K] [--no-service]` | Choose an engine, download what it needs, start at login. The first time, without `--engine` and `--language`, it asks |
+| `dictate settings [--no-browser]` | Open the settings page, or only print its address |
 | `dictate doctor [--json]` | Check everything and say how to fix it |
 | `dictate hotkey [keys]` | Show the hotkey with suggestions, or choose another |
 | `dictate run` | Run in the foreground |

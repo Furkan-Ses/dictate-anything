@@ -92,12 +92,20 @@ fn device_name(device: &cpal::Device) -> String {
         .map_or_else(|_| "unknown".into(), |d| d.name().to_string())
 }
 
-/// Name of the microphone in use and all others, for `doctor`.
+/// ALSA also lists its converters and other sound servers as if they were devices.
+fn is_plugin(name: &str) -> bool {
+    let starts = ["Plugin ", "Rate Converter Plugin ", "Discard all samples "];
+    let is = ["Open Sound System", "JACK Audio Connection Kit"];
+    starts.iter().any(|s| name.starts_with(s)) || is.contains(&name)
+}
+
+/// Name of the microphone in use and all others.
 pub fn microphones(wanted: Option<&str>) -> Result<(String, Vec<String>)> {
     let current = device_name(&find_device(wanted)?);
     let mut all: Vec<String> = cpal::default_host()
         .input_devices()?
         .map(|d| device_name(&d))
+        .filter(|name| !is_plugin(name))
         .collect();
     all.sort();
     all.dedup();

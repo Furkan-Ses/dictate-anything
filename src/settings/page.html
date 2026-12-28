@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>dictate settings</title>
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+<!-- Icons: Lucide, ISC licence, https://lucide.dev/license -->
+<svg class="hidden" aria-hidden="true">
+  <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></symbol>
+  <symbol id="i-eleven" viewBox="0 0 24 24"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></symbol>
+  <symbol id="i-soniox" viewBox="0 0 24 24"><path d="M16.247 7.761a6 6 0 0 1 0 8.478"/><path d="M19.075 4.933a10 10 0 0 1 0 14.134"/><path d="M4.925 19.067a10 10 0 0 1 0-14.134"/><path d="M7.753 16.239a6 6 0 0 1 0-8.478"/><circle cx="12" cy="12" r="2"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></symbol>
+  <symbol id="i-languages" viewBox="0 0 24 24"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></symbol>
+  <symbol id="i-replace" viewBox="0 0 24 24"><path d="M14 4a1 1 0 0 1 1-1"/><path d="M15 10a1 1 0 0 1-1-1"/><path d="M21 4a1 1 0 0 0-1-1"/><path d="M21 9a1 1 0 0 1-1 1"/><path d="m3 7 3 3 3-3"/><path d="M6 10V5a2 2 0 0 1 2-2h2"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="m8 13 4-7 4 7"/><path d="M9.1 11h5.7"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+</svg>
+
+<header>
+  <svg id="ribbon" viewBox="0 0 300 60" aria-hidden="true"></svg>
+  <h1>dictate</h1>
+  <p id="running" class="status" role="status"></p>
+  <button id="start" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-power"/></svg> Start</button>
+</header>
+
+<p id="gone" class="banner" role="alert" hidden></p>
+
+<main hidden>
+  <section aria-labelledby="h-engine">
+    <h2 id="h-engine">Speech recognition</h2>
+    <div class="panel" role="radiogroup" aria-labelledby="h-engine">
+        <div class="engine">
+          <label class="row">
+            <input type="radio" name="engine" value="local">
+            <svg class="icon" aria-hidden="true"><use href="#i-laptop"/></svg>
+            <span class="what"><b>This computer</b><small>Free, no account. Your voice stays here. Text comes at each pause.</small></span>
+            <span class="tag" data-tag="local"></span>
+          </label>
+          <div class="more" data-for="local">
+            <div class="field"><label for="local-model">Model</label><select id="local-model" data-path="local.model"></select><small id="model-note"></small></div>
+          </div>
+        </div>
+        <div class="engine">
+          <label class="row">
+            <input type="radio" name="engine" value="elevenlabs">
+            <svg class="icon" aria-hidden="true"><use href="#i-eleven"/></svg>
+            <span class="what"><b>ElevenLabs</b><small>Word by word while you speak. Free plan available, not for commercial use.</small></span>
+            <span class="tag" data-tag="elevenlabs"></span>
+          </label>
+          <div class="more" data-for="elevenlabs">
+            <div class="field key" data-key="elevenlabs">
+              <label for="key-elevenlabs">API key</label>
+              <div class="line">
+                <input id="key-elevenlabs" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key">
+                <button type="button" class="quiet" data-remove hidden>Remove</button>
+              </div>
+              <p class="note" role="status"></p>
+              <p class="note">The key stays on this computer. <a href="https://elevenlabs.io/app/developers/api-keys" target="_blank" rel="noreferrer">Create a key <svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></a></p>
+            </div>
+          </div>
+        </div>
+        <div class="engine">
+          <label class="row">
+            <input type="radio" name="engine" value="soniox">
+            <svg class="icon" aria-hidden="true"><use href="#i-soniox"/></svg>
+            <span class="what"><b>Soniox</b><small>Word by word while you speak. Paid.</small></span>
+            <span class="tag" data-tag="soniox"></span>
+          </label>
+          <div class="more" data-for="soniox">
+            <div class="field key" data-key="soniox">
+              <label for="key-soniox">API key</label>
+              <div class="line">
+                <input id="key-soniox" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key">
+                <button type="button" class="quiet" data-remove hidden>Remove</button>
+              </div>
+              <p class="note" role="status"></p>
+              <p class="note">The key stays on this computer. <a href="https://console.soniox.com" target="_blank" rel="noreferrer">Create a key <svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></a></p>
+            </div>
+          </div>
+        </div>
+        <div class="engine">
+          <label class="row">
+            <input type="radio" name="engine" value="openai">
+            <svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>
+            <span class="what"><b>Another server</b><small>Groq, or any server that works like OpenAI. Text comes at the end.</small></span>
+            <span class="tag" data-tag="openai"></span>
+          </label>
+          <div class="more" data-for="openai">
+            <div class="field"><label for="openai-url">Address</label><input id="openai-url" data-path="openai.url" spellcheck="false" placeholder=""></div>
+            <div class="field"><label for="openai-model">Model</label><input id="openai-model" data-path="openai.model" spellcheck="false" placeholder=""></div>
+            <div class="field key" data-key="openai">
+              <label for="key-openai">API key</label>
+              <div class="line">
+                <input id="key-openai" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key">
+                <button type="button" class="quiet" data-remove hidden>Remove</button>
+              </div>
+              <p class="note" role="status"></p>
+              <p class="note">The key stays on this computer.</p>
+            </div>
+          </div>
+        </div>
+        <label class="row toggle" id="fallback-row"><span class="what"><b>Use this computer if the service fails</b><small>Downloads an offline model once.</small></span><input type="checkbox" role="switch" data-path="fallback"></label>
+    </div>
+    <div id="progress" class="progress" role="status" hidden><span></span><progress max="100" value="0"></progress></div>
+  </section>
+
+  <section aria-labelledby="h-speak">
+    <h2 id="h-speak">Speaking</h2>
+    <div class="panel">
+      <div class="row"><svg class="icon" aria-hidden="true"><use href="#i-languages"/></svg><span class="what"><b id="l-lang">Languages you speak</b><small>Leave empty to detect them.</small></span>
+        <div class="control"><ul id="languages" class="chips" aria-labelledby="l-lang"></ul><select id="add-language" aria-label="Add a language"></select></div></div>
+      <div class="row"><svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg><span class="what"><b><label for="hotkey">Key to hold</label></b><small id="hotkey-why"></small></span>
+        <div class="control"><input id="hotkey" data-path="hotkey" list="hotkeys" spellcheck="false" aria-describedby="hotkey-why"><datalist id="hotkeys"></datalist></div></div>
+      <div class="row"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg><span class="what"><b><label for="microphone">Microphone</label></b></span>
+        <div class="control"><select id="microphone" data-path="microphone"></select></div></div>
+        <label class="row toggle"><span class="what"><b>Type while you speak</b><small>Off: the text comes when you finish.</small></span><input type="checkbox" role="switch" data-path="live"></label>
+        <label class="row toggle"><span class="what"><b>Leave out filler words</b><small>Sounds like "um" and "uh".</small></span><input type="checkbox" role="switch" data-path="remove_fillers"></label>
+        <label class="row toggle"><span class="what"><b>Show the recording indicator</b><small>The moving ribbon at the bottom of the screen.</small></span><input type="checkbox" role="switch" data-path="overlay.enabled"></label>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-words">
+    <h2 id="h-words">Your words</h2>
+    <div class="panel">
+      <div class="block"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg><div class="what"><b><label for="vocabulary">Names and terms</label></b><small id="vocabulary-hint">One per line, spelled the way you want them.</small>
+        <textarea id="vocabulary" rows="3" spellcheck="false" aria-describedby="vocabulary-hint"></textarea></div></div>
+      <div class="block"><svg class="icon" aria-hidden="true"><use href="#i-replace"/></svg><div class="what"><b>Replacements</b><small>What is heard on the left, what is typed on the right.</small>
+        <ul id="replacements"></ul><button id="add-replacement" type="button" class="quiet"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg> Add</button></div></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-clean">
+    <h2 id="h-clean">Clean-up key</h2>
+    <details class="panel" id="cleanup">
+      <summary class="row"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg><span class="what"><b>A second key that tidies what you say</b><small>A language model fixes punctuation and corrections before the text is typed. Optional.</small></span><span class="tag" data-tag="cleanup"></span></summary>
+      <div class="more open">
+            <p class="note">Works with any server that speaks like OpenAI, also one on this computer. <button id="groq" type="button" class="quiet">Fill in Groq</button></p>
+            <div class="field"><label for="cleanup-hotkey">Key to hold</label><input id="cleanup-hotkey" data-path="cleanup.hotkey" spellcheck="false" placeholder="" aria-describedby="cleanup-hotkey-hint"><small id="cleanup-hotkey-hint">Not the same as the key above.</small></div>
+            <div class="field"><label for="cleanup-url">Server address</label><input id="cleanup-url" data-path="cleanup.url" spellcheck="false" placeholder=""></div>
+            <div class="field"><label for="cleanup-model">Model</label><input id="cleanup-model" data-path="cleanup.model" spellcheck="false" placeholder=""></div>
+            <div class="field key" data-key="cleanup">
+              <label for="key-cleanup">API key</label>
+              <div class="line">
+                <input id="key-cleanup" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key">
+                <button type="button" class="quiet" data-remove hidden>Remove</button>
+              </div>
+              <p class="note" role="status"></p>
+              <p class="note">The key stays on this computer. <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Create a key <svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></a></p>
+            </div>
+      </div>
+    </details>
+  </section>
+
+  <section aria-labelledby="h-check">
+    <h2 id="h-check">Is everything working?</h2>
+    <div class="panel"><div class="row"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg><span class="what"><b>Check this computer</b><small>Engine, microphone, permissions and start at login.</small></span><button id="check" type="button">Check</button></div>
+      <ul id="checks" aria-live="polite"></ul></div>
+  </section>
+  <footer><span id="version"></span></footer>
+</main>
+
+<div id="bar" hidden><p role="status"></p><button id="discard" type="button" class="quiet">Discard</button><button id="save" type="button" class="main">Save</button></div>
+<noscript><p class="banner">This page needs JavaScript.</p></noscript>
+</body>
+</html>

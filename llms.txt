@@ -7,7 +7,7 @@
 - [Agent instructions](https://github.com/Furkan-Ses/dictate-anything/blob/main/AGENTS.md): install it for a user, step by step
 - [README](https://github.com/Furkan-Ses/dictate-anything/blob/main/README.md): overview, use, privacy
 - [Install](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/install.md): all systems, from source, uninstall
-- [Engines](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/engines.md): choosing one, API keys, offline models
+- [Engines](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/engines.md): choosing one, prices of paid services, measured scores of offline models, API keys
 - [Languages](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/languages.md)
 - [Configuration](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/configuration.md): every setting and command
 - [Troubleshooting](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/troubleshooting.md)

@@ -52,6 +52,16 @@ It types into the focused window, so you can dictate into a terminal, Claude Cod
 
 **A second key that cleans up** (optional). Text spoken with it is not typed live. A language model of your choice first fixes punctuation, repeated words and corrections such as "Tuesday, no, Wednesday". If the model is slow, fails or answers instead of cleaning, your own words are typed. [How to set it up](docs/configuration.md#clean-up-key).
 
+## Settings
+
+```sh
+dictate settings
+```
+
+opens a settings page in your browser: engine, API key, languages, key to hold, microphone, your own words, and a check of what is missing. The page comes from the program itself, only this computer can reach it, and it ends when you close it. Everything on it can also be done with commands.
+
+![The settings page](docs/settings.webp)
+
 ## Choose your key
 
 Hold any key or combination of up to four keys:
@@ -90,11 +100,13 @@ dictate key set elevenlabs
 dictate setup --engine elevenlabs --language en
 ```
 
+**Soniox** also types word by word and is paid: about $0.12 an hour. What the paid services cost, and where to compare their accuracy: [docs/engines.md](docs/engines.md#paid-services-compared).
+
 The program's built-in default is still the offline engine, because it works without any account. Key steps, the other engines and offline models: [docs/engines.md](docs/engines.md).
 
 **Prefer open models?** They are free, private and work without a network. The text comes at each pause instead of word by word, and speed depends on your computer.
 
-We measured the open models ourselves, on 60 recordings per language. The program picks this model for your languages by itself:
+We measured the open models ourselves on 2026-12-27, on 60 recordings per language. The program picks this model for your languages by itself:
 
 | You speak | Model | Mistakes in 100 words |
 |---|---|---|

@@ -11,5 +11,6 @@ First version.
 - An optional second key sends the text through a language model of your choice before it is typed.
 - Engines: ElevenLabs, Soniox, OpenAI-compatible servers and offline models.
 - One command to install, two questions to set up.
+- A settings page in the browser: `dictate settings`.
 - `setup`, `doctor`, start at login, recording indicator.
 - Installers with checksum verification.

@@ -651,6 +651,16 @@ impl Config {
         write_private(&config_path(), &toml::to_string_pretty(self)?)
     }
 
+    /// Refuses combinations of settings that cannot work.
+    pub fn validate(&self) -> Result<()> {
+        let is_code =
+            |l: &String| matches!(l.len(), 2 | 3) && l.bytes().all(|b| b.is_ascii_lowercase());
+        if let Some(l) = self.languages.iter().find(|l| !is_code(l)) {
+            bail!("'{l}' is not a language code. Examples: en, de, tr");
+        }
+        self.validate_hotkeys()
+    }
+
     /// Refuses a clean-up hotkey that is the same as or overlaps the main hotkey.
     pub fn validate_hotkeys(&self) -> Result<()> {
         if let Some(cleanup) = self.cleanup.hotkey
@@ -696,15 +706,7 @@ impl Config {
             };
             match root.try_into::<Self>() {
                 Ok(new) => {
-                    new.validate_hotkeys()?;
-                    let is_code = |l: &String| {
-                        matches!(l.len(), 2 | 3) && l.bytes().all(|b| b.is_ascii_lowercase())
-                    };
-                    if name == "languages"
-                        && let Some(l) = new.languages.iter().find(|l| !is_code(l))
-                    {
-                        bail!("'{l}' is not a language code. Examples: en, de, tr");
-                    }
+                    new.validate()?;
                     *self = new;
                     return Ok(());
                 }

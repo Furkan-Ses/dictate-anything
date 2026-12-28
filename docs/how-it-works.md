@@ -9,4 +9,6 @@
 7. The running program keeps the last 10 finished texts in memory only, so `dictate last` can copy them to the clipboard.
 8. `dictate toggle`, `start`, `stop`, `cancel`, `status` and `last` talk to the running program over a local socket (`src/ipc.rs`).
 
+`dictate settings` (`src/settings.rs`) is a small web server that lives only as long as its page is open. It listens on `127.0.0.1` with a random port, answers only requests that name exactly that address, and needs a secret for every call. The address it opens contains a ticket that works once; the page exchanges it for the secret. Stored API keys are never sent to the page.
+
 A forgotten hands-free recording ends by itself after 30 minutes.

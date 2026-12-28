@@ -9,3 +9,4 @@ a2840585f8411be8e6826a31ef15ae65c950bd74a2437a73b013398a934ad0c6 https://raw.git
 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 https://raw.githubusercontent.com/pkufool/simple-sentencepiece/v0.7/LICENSE
 3b510150d34f248a221bb88e1d811238d6c6c18b51231822c42974c39bb07256 https://raw.githubusercontent.com/JuliaStrings/utf8proc/v2.12.0/LICENSE.md
 a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d https://raw.githubusercontent.com/csukuangfj/kaldi_native_io/v1.23.2/LICENSE
+b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57 https://raw.githubusercontent.com/lucide-icons/lucide/1.96.0/LICENSE

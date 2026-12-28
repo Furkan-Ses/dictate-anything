@@ -25,7 +25,7 @@ for package in sorted(meta["packages"], key=lambda p: (p["name"], p["version"]))
     for file in sorted(root.iterdir()):
         if file.is_file() and file.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
             out.append(f"\n--- {file.name}\n{file.read_text(encoding='utf-8', errors='replace')}")
-# The speech library and ONNX Runtime are linked into the program.
+# The speech library and ONNX Runtime are linked into the program; the icons are in the settings page.
 for line in (here / "native-licences.txt").read_text().splitlines():
     want, url = line.split()
     with urllib.request.urlopen(url, timeout=60) as response:

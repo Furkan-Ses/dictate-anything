@@ -11,6 +11,20 @@ An engine turns speech into text. Set it with `dictate setup --engine <name>` or
 
 The suggested engine is ElevenLabs. The built-in default is `local`, because it needs no account.
 
+## Paid services compared
+
+Prices from the providers' own pages, checked on 2026-12-28:
+
+| Service | Model the program uses | Price for an hour of speech | Free plan | Text while you speak |
+|---|---|---|---|---|
+| [ElevenLabs](https://elevenlabs.io/pricing/api) | `scribe_v3_live` | $0.22, with a vocabulary $0.27 | 2.5 hours a month, not for commercial use | word by word |
+| [Soniox](https://soniox.com/pricing) | `stt-rt-v6` | about $0.12 | not stated on the pricing page | word by word |
+| [Groq](https://console.groq.com/docs/models) | `whisper-large-v3-turbo` | $0.04; each dictation counts as at least 10 seconds | yes, with [limits](https://console.groq.com/docs/rate-limits) | no, at the end |
+
+We have not measured how accurate the paid services are, so this table has no score for them. Independent and regularly updated: [Artificial Analysis](https://artificialanalysis.ai/speech-to-text), which also compares streaming models. Its scores are for English; for another language, [test it yourself](../benchmarks/README.md) with a few of your own sentences. Our own scores for the offline models are [below](#offline-models).
+
+Services that are not in the table are not built in, unless they offer an OpenAI-compatible `/audio/transcriptions` address.
+
 ## ElevenLabs
 
 Uses [Scribe v3 Live](https://elevenlabs.io/docs/overview/models#scribe-v3-live), their most accurate live model according to ElevenLabs. We have not measured it ourselves.
@@ -72,7 +86,7 @@ dictate config set local.model <name>   # or "auto"
 dictate models remove <name>
 ```
 
-`auto` picks the model by your languages, from [our own measurement](../benchmarks/README.md):
+`auto` picks the model by your languages, from [our own measurement](../benchmarks/README.md) of 2026-12-27:
 
 | Model | Download | Speed (seconds of speech per second) | Memory | Picked for |
 |---|---|---|---|---|
