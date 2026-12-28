@@ -34,8 +34,8 @@ type Rgb = [f32; 3];
 const INK: Rgb = [0.062, 0.055, 0.060];
 const IVORY: Rgb = [1.0, 0.957, 0.902];
 const EMBER: Rgb = [1.0, 0.365, 0.235];
-const AMBER: Rgb = [1.0, 0.722, 0.318];
-const ROSE: Rgb = [0.965, 0.318, 0.482];
+const AMBER: Rgb = [1.0, 0.722, 0.32];
+const ROSE: Rgb = [0.965, 0.32, 0.482];
 const ICE: Rgb = [0.560, 0.800, 1.0];
 const RED: Rgb = [1.0, 0.267, 0.251];
 
