@@ -44,7 +44,10 @@ fn pipe_name() -> String {
 
 /// Sends a request to the running program. Fails if there is none.
 pub async fn send(request: Request) -> Result<String> {
-    let name = REQUESTS.iter().find(|(_, r)| *r == request).map_or("", |(n, _)| n);
+    let name = REQUESTS
+        .iter()
+        .find(|(_, r)| *r == request)
+        .map_or("", |(n, _)| n);
     let exchange = async {
         #[cfg(unix)]
         let stream = tokio::net::UnixStream::connect(socket_path()).await;
@@ -53,7 +56,10 @@ pub async fn send(request: Request) -> Result<String> {
         let mut stream = BufReader::new(stream.with_context(|| {
             format!("{APP} is not running. Start it with: {COMMAND} service install")
         })?);
-        stream.get_mut().write_all(format!("{name}\n").as_bytes()).await?;
+        stream
+            .get_mut()
+            .write_all(format!("{name}\n").as_bytes())
+            .await?;
         let mut answer = String::new();
         stream.read_line(&mut answer).await?;
         Ok(answer.trim().to_string())
@@ -121,6 +127,9 @@ async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, calls: mpsc::Unboun
         }
         None => "unknown request".into(),
     };
-    let _ = stream.get_mut().write_all(format!("{reply}\n").as_bytes()).await;
+    let _ = stream
+        .get_mut()
+        .write_all(format!("{reply}\n").as_bytes())
+        .await;
     let _ = stream.get_mut().shutdown().await;
 }

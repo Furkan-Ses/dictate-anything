@@ -94,8 +94,12 @@ struct Setup {
 #[derive(Subcommand)]
 enum KeyAction {
     /// Read the key from standard input, so it never shows up in the shell history.
-    Set { engine: EngineKind },
-    Remove { engine: EngineKind },
+    Set {
+        engine: EngineKind,
+    },
+    Remove {
+        engine: EngineKind,
+    },
 }
 
 #[derive(Subcommand)]
@@ -115,8 +119,12 @@ enum ModelAction {
         json: bool,
     },
     /// Download a model; without a name, the one that fits your languages.
-    Download { name: Option<String> },
-    Remove { name: String },
+    Download {
+        name: Option<String>,
+    },
+    Remove {
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -160,7 +168,7 @@ fn execute(command: Command) -> Result<ExitCode> {
 async fn execute_async(command: Command) -> Result<ExitCode> {
     match command {
         Command::Setup(options) => return setup(options).await,
-        Command::Doctor { json } => return Ok(report(&checks(&Config::load()?).await, json)?),
+        Command::Doctor { json } => return report(&checks(&Config::load()?).await, json),
         Command::Toggle => println!("{}", ipc::send(Request::Toggle).await?),
         Command::Start => println!("{}", ipc::send(Request::Start).await?),
         Command::Stop => println!("{}", ipc::send(Request::Stop).await?),
@@ -169,18 +177,38 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
         Command::Transcribe { file, engine, .. } => {
             let config = Config::load()?;
             let path = file.unwrap_or_else(session::last_failed_path);
-            let bytes = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+            let bytes =
+                std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
             let samples = audio::read_wav(&bytes)?;
             let engine = engine.unwrap_or(config.engine);
-            println!("{}", session::transcribe_recording(engine, &config, samples).await?.trim());
+            println!(
+                "{}",
+                session::transcribe_recording(engine, &config, samples)
+                    .await?
+                    .trim()
+            );
         }
-        Command::Key { action: KeyAction::Set { engine } } => {
+        Command::Key {
+            action: KeyAction::Set { engine },
+        } => {
             config::store_api_key(engine, &read_key(engine)?)?;
-            println!("Stored. {}", engine::verify(engine, &Config::load()?).await?);
+            println!(
+                "Stored. {}",
+                engine::verify(engine, &Config::load()?).await?
+            );
         }
-        Command::Key { action: KeyAction::Remove { engine } } => {
+        Command::Key {
+            action: KeyAction::Remove { engine },
+        } => {
             let found = config::remove_api_key(engine)?;
-            println!("{}", if found { "Removed." } else { "There was no key." });
+            println!(
+                "{}",
+                if found {
+                    "Removed."
+                } else {
+                    "There was no key."
+                }
+            );
         }
         Command::Config { action } => match action {
             ConfigAction::Show => print!("{}", toml::to_string_pretty(&Config::load()?)?),
@@ -193,11 +221,15 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
             }
         },
         Command::Models { action } => manage_models(action).await?,
-        Command::Service { action: ServiceAction::Install } => {
+        Command::Service {
+            action: ServiceAction::Install,
+        } => {
             platform::install_service()?;
             println!("Running now and after every login.");
         }
-        Command::Service { action: ServiceAction::Uninstall } => {
+        Command::Service {
+            action: ServiceAction::Uninstall,
+        } => {
             platform::uninstall_service()?;
             println!("Stopped and removed from login.");
         }
@@ -219,7 +251,10 @@ async fn setup(options: Setup) -> Result<ExitCode> {
     }
     if config.engine.key_variable().is_some() && config::api_key(config.engine).is_err() {
         if !std::io::stdin().is_terminal() {
-            bail!("no API key for {0}. Run first: {COMMAND} key set {0}", config.engine.name());
+            bail!(
+                "no API key for {0}. Run first: {COMMAND} key set {0}",
+                config.engine.name()
+            );
         }
         config::store_api_key(config.engine, &read_key(config.engine)?)?;
     }
@@ -232,7 +267,10 @@ async fn setup(options: Setup) -> Result<ExitCode> {
     }
     let code = report(&checks(&config).await, false)?;
     if code == ExitCode::SUCCESS {
-        println!("\nHold {} and speak. Tap it twice for hands-free, once more to finish.", config.hotkey);
+        println!(
+            "\nHold {} and speak. Tap it twice for hands-free, once more to finish.",
+            config.hotkey
+        );
     }
     Ok(code)
 }
@@ -262,16 +300,33 @@ async fn checks(config: &Config) -> Vec<Check> {
         }
     });
     all.push(match audio::microphones(config.microphone.as_deref()) {
-        Ok((current, others)) if others.len() > 1 => {
-            Check::ok("microphone", format!("{current} (also: {})", others.iter().filter(|o| **o != current).cloned().collect::<Vec<_>>().join(", ")))
-        }
+        Ok((current, others)) if others.len() > 1 => Check::ok(
+            "microphone",
+            format!(
+                "{current} (also: {})",
+                others
+                    .iter()
+                    .filter(|o| **o != current)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ),
         Ok((current, _)) => Check::ok("microphone", current),
-        Err(e) => Check::failed("microphone", format!("{e:#}"), format!("{COMMAND} config set microphone none")),
+        Err(e) => Check::failed(
+            "microphone",
+            format!("{e:#}"),
+            format!("{COMMAND} config set microphone none"),
+        ),
     });
     all.extend(platform::checks(config));
     all.push(match ipc::send(Request::Status).await {
         Ok(state) => Check::ok("running", state),
-        Err(_) => Check::failed("running", "not running", format!("{COMMAND} service install")),
+        Err(_) => Check::failed(
+            "running",
+            "not running",
+            format!("{COMMAND} service install"),
+        ),
     });
     all
 }
@@ -279,16 +334,28 @@ async fn checks(config: &Config) -> Vec<Check> {
 fn report(checks: &[Check], json: bool) -> Result<ExitCode> {
     let ok = checks.iter().all(|c| c.ok);
     if json {
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": ok, "checks": checks }))?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "ok": ok, "checks": checks }))?
+        );
     } else {
         for c in checks {
-            println!("{} {:<12} {}", if c.ok { "ok  " } else { "FAIL" }, c.name, c.detail);
+            println!(
+                "{} {:<12} {}",
+                if c.ok { "ok  " } else { "FAIL" },
+                c.name,
+                c.detail
+            );
             if let Some(fix) = &c.fix {
                 println!("     fix:         {fix}");
             }
         }
     }
-    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn find_model(name: &str) -> Result<&'static models::Model> {
@@ -305,8 +372,18 @@ async fn manage_models(action: ModelAction) -> Result<()> {
         }
         ModelAction::List { json: false } => {
             for m in models::MODELS {
-                let state = if models::is_installed(m) { "installed" } else { "" };
-                println!("{:<24} {:>5} MB  {:<10} {}", m.name, m.download_mb, state, m.languages.join(" "));
+                let state = if models::is_installed(m) {
+                    "installed"
+                } else {
+                    ""
+                };
+                println!(
+                    "{:<24} {:>5} MB  {:<10} {}",
+                    m.name,
+                    m.download_mb,
+                    state,
+                    m.languages.join(" ")
+                );
             }
         }
         ModelAction::Download { name } => {
@@ -326,7 +403,10 @@ async fn fetch(model: &models::Model) -> Result<()> {
         println!("Model {} is ready.", model.name);
         return Ok(());
     }
-    println!("Downloading {} ({} MB, {})", model.name, model.download_mb, model.licence);
+    println!(
+        "Downloading {} ({} MB, {})",
+        model.name, model.download_mb, model.licence
+    );
     let mut shown = 0;
     models::download(model, |done, total| {
         let percent = done * 100 / total.max(1);
@@ -356,13 +436,18 @@ fn demo() -> Result<()> {
             remote.set(status);
             for i in 0..(seconds * 50.0) as u32 {
                 let t = i as f32 / 50.0;
-                remote.level.set((t * 11.0).sin().max(0.0) * (0.6 + 0.4 * (t * 2.3).sin()));
+                remote
+                    .level
+                    .set((t * 11.0).sin().max(0.0) * (0.6 + 0.4 * (t * 2.3).sin()));
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
         remote.quit();
     });
-    let reduced = config.overlay.reduced_motion.unwrap_or_else(platform::reduced_motion);
+    let reduced = config
+        .overlay
+        .reduced_motion
+        .unwrap_or_else(platform::reduced_motion);
     overlay.run(true, config.overlay.scale, reduced);
     Ok(())
 }

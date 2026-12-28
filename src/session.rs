@@ -41,7 +41,10 @@ pub fn run(config: Config) -> Result<()> {
     };
     // Reports a missing permission before any window opens.
     if ready.recv().is_ok() {
-        let reduced = config.overlay.reduced_motion.unwrap_or_else(platform::reduced_motion);
+        let reduced = config
+            .overlay
+            .reduced_motion
+            .unwrap_or_else(platform::reduced_motion);
         overlay.run(config.overlay.enabled, config.overlay.scale, reduced);
     }
     runtime.block_on(main_loop)?
@@ -54,12 +57,25 @@ async fn listen(
 ) -> Result<()> {
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
     ipc::serve(calls_tx).await?;
-    let typist = Arc::new(Mutex::new(Typist::new(&config).context("cannot type into other apps")?));
+    let typist = Arc::new(Mutex::new(
+        Typist::new(&config).context("cannot type into other apps")?,
+    ));
     let (keys_tx, mut keys) = mpsc::unbounded_channel();
     // `toggle` still works from a desktop shortcut when the key cannot be watched.
     if let Err(e) = platform::watch_keys(config.hotkey, keys_tx.clone()) {
         tracing::error!("cannot watch the {} key: {e:#}", config.hotkey);
-        platform::notify(APP, &format!("Cannot watch the {} key. Run: {COMMAND} doctor", config.hotkey));
+        platform::notify(
+            APP,
+            &format!(
+                "Cannot watch the {} key. Run: {COMMAND} doctor",
+                config.hotkey
+            ),
+        );
+    } else {
+        tracing::info!(
+            "ready: hold {} to talk, tap it twice for hands-free",
+            config.hotkey
+        );
     }
     let _keep_open = keys_tx;
     #[cfg(feature = "local")]
@@ -71,17 +87,22 @@ async fn listen(
             }
         });
     }
-    tracing::info!("ready: hold {} to talk, tap it twice for hands-free", config.hotkey);
     let _ = ready.send(());
 
     let mut gesture = Gesture::default();
     let mut active: Option<Dictation> = None;
     let latest = Arc::new(Mutex::new(0u64));
-    let studio = Studio { config, overlay, typist, latest };
+    let studio = Studio {
+        config,
+        overlay,
+        typist,
+        latest,
+    };
     loop {
         let too_long = active.as_ref().map(|d| d.started + LONGEST);
         let wake = [gesture.deadline(), too_long].into_iter().flatten().min();
-        let sleep = tokio::time::sleep_until(wake.unwrap_or_else(|| Instant::now() + LONGEST).into());
+        let sleep =
+            tokio::time::sleep_until(wake.unwrap_or_else(|| Instant::now() + LONGEST).into());
         let command = tokio::select! {
             Some(key) = keys.recv() => gesture.on_key(key, Instant::now()),
             Some((request, reply)) = calls.recv() => {
@@ -228,7 +249,12 @@ impl Studio {
             let mut typist = typist.lock().unwrap_or_else(|e| e.into_inner());
             type_text(&mut *typist, updates, full_text_rx, &flag, live)
         });
-        d.work = Some(Work { engine, typing, full_text, cancelled });
+        d.work = Some(Work {
+            engine,
+            typing,
+            full_text,
+            cancelled,
+        });
     }
 
     fn discard(&self, d: Dictation) {
@@ -277,7 +303,9 @@ async fn finish(
     work: Option<Work>,
 ) -> Result<bool> {
     let released = Instant::now();
-    let Some(mut work) = work else { return Ok(false) };
+    let Some(mut work) = work else {
+        return Ok(false);
+    };
     let microphone = stop(recorder).await;
     let samples = recording.await?;
     if let Err(e) = microphone {
@@ -318,7 +346,11 @@ async fn finish(
     tracing::info!(
         seconds = length.as_secs_f32(),
         wait_ms = released.elapsed().as_millis() as u64,
-        words = text.as_deref().unwrap_or_default().split_whitespace().count(),
+        words = text
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .count(),
         "done"
     );
     match typed.problem {
@@ -430,7 +462,12 @@ fn type_text(
             Err(mpsc::error::TryRecvError::Empty) => {
                 if !waiting.is_empty() && keyboard.ready() {
                     let focused = keyboard.focused_app();
-                    put(&mut |t| keyboard.type_text(t), focused, &mut waiting, &mut out);
+                    put(
+                        &mut |t| keyboard.type_text(t),
+                        focused,
+                        &mut waiting,
+                        &mut out,
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
@@ -446,7 +483,12 @@ fn type_text(
         std::thread::sleep(Duration::from_millis(15));
     }
     let focused = keyboard.focused_app();
-    put(&mut |t| keyboard.type_text(t), focused, &mut waiting, &mut out);
+    put(
+        &mut |t| keyboard.type_text(t),
+        focused,
+        &mut waiting,
+        &mut out,
+    );
     keyboard.finish();
 
     if let (Some(problem), Some(full)) = (&mut out.problem, &full)
@@ -475,7 +517,14 @@ mod tests {
     impl Keyboard for Fake {
         fn focused_app(&self) -> Option<String> {
             // The user moves on after the first text.
-            Some(if self.app == "moves" && !self.typed.is_empty() { "other" } else { "editor" }.into())
+            Some(
+                if self.app == "moves" && !self.typed.is_empty() {
+                    "other"
+                } else {
+                    "editor"
+                }
+                .into(),
+            )
         }
         fn ready(&mut self) -> bool {
             self.ready
@@ -494,10 +543,20 @@ mod tests {
     }
 
     fn run(app: &'static str, live: bool, full: Option<&str>, cancel: bool) -> (Fake, Typed) {
-        let mut fake = Fake { app, ready: true, typed: vec![], clipboard: String::new(), finished: false };
+        let mut fake = Fake {
+            app,
+            ready: true,
+            typed: vec![],
+            clipboard: String::new(),
+            finished: false,
+        };
         let (tx, rx) = mpsc::unbounded_channel();
         let (full_tx, full_rx) = oneshot::channel();
-        tx.send(Update { confirmed: "Hello big ".into(), ..Update::default() }).unwrap();
+        tx.send(Update {
+            confirmed: "Hello big ".into(),
+            ..Update::default()
+        })
+        .unwrap();
         let full = full.map(str::to_string);
         let sender = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));

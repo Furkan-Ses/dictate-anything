@@ -60,7 +60,11 @@ impl Words {
         let first = self.typed == 0;
         let rest = words.get(self.typed..).unwrap_or_default().concat();
         self.typed = self.typed.max(words.len());
-        if first { rest.trim_start().to_string() } else { rest }
+        if first {
+            rest.trim_start().to_string()
+        } else {
+            rest
+        }
     }
 }
 
@@ -105,10 +109,24 @@ mod tests {
         let mut w = Words::default();
         assert_eq!(w.update(&update("", " Good", false), at(0)), "");
         assert_eq!(w.update(&update("", " Goodbye my", false), at(300)), "");
-        assert_eq!(w.update(&update("", " Goodbye my fri", false), at(800)), "", "only 0.5 s old");
-        assert_eq!(w.update(&update("", " Goodbye my friend", false), at(950)), "Goodbye my");
-        assert_eq!(w.update(&update("", " Goodbye my friend", false), at(9000)), "", "may grow");
-        assert_eq!(w.update(&update(" Goodbye my friends.", "", true), at(9100)), " friends.");
+        assert_eq!(
+            w.update(&update("", " Goodbye my fri", false), at(800)),
+            "",
+            "only 0.5 s old"
+        );
+        assert_eq!(
+            w.update(&update("", " Goodbye my friend", false), at(950)),
+            "Goodbye my"
+        );
+        assert_eq!(
+            w.update(&update("", " Goodbye my friend", false), at(9000)),
+            "",
+            "may grow"
+        );
+        assert_eq!(
+            w.update(&update(" Goodbye my friends.", "", true), at(9100)),
+            " friends."
+        );
         assert_eq!(w.rest("Goodbye my friends."), "");
     }
 

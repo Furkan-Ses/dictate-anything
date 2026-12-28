@@ -50,11 +50,46 @@ struct Thread {
 }
 
 const THREADS: [Thread; 5] = [
-    Thread { freq: 5.2, speed: 4.1, phase: 0.0, height: 1.00, light: 1.00, warmth: 0.55 },
-    Thread { freq: 6.9, speed: -3.3, phase: 1.9, height: 0.82, light: 0.62, warmth: 0.05 },
-    Thread { freq: 4.1, speed: 2.6, phase: 4.2, height: 0.92, light: 0.52, warmth: 1.00 },
-    Thread { freq: 8.8, speed: 5.0, phase: 2.7, height: 0.52, light: 0.40, warmth: 0.30 },
-    Thread { freq: 3.3, speed: -1.9, phase: 5.4, height: 0.66, light: 0.34, warmth: 0.80 },
+    Thread {
+        freq: 5.2,
+        speed: 4.1,
+        phase: 0.0,
+        height: 1.00,
+        light: 1.00,
+        warmth: 0.55,
+    },
+    Thread {
+        freq: 6.9,
+        speed: -3.3,
+        phase: 1.9,
+        height: 0.82,
+        light: 0.62,
+        warmth: 0.05,
+    },
+    Thread {
+        freq: 4.1,
+        speed: 2.6,
+        phase: 4.2,
+        height: 0.92,
+        light: 0.52,
+        warmth: 1.00,
+    },
+    Thread {
+        freq: 8.8,
+        speed: 5.0,
+        phase: 2.7,
+        height: 0.52,
+        light: 0.40,
+        warmth: 0.30,
+    },
+    Thread {
+        freq: 3.3,
+        speed: -1.9,
+        phase: 5.4,
+        height: 0.66,
+        light: 0.34,
+        warmth: 0.80,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -154,10 +189,15 @@ impl Animator {
         }
 
         let leaving = self.target_opacity() == 0.0;
-        self.opacity
-            .step(self.target_opacity(), if leaving { 26.0 } else { 48.0 }, 1.0, dt);
+        self.opacity.step(
+            self.target_opacity(),
+            if leaving { 26.0 } else { 48.0 },
+            1.0,
+            dt,
+        );
         self.opacity.value = self.opacity.value.clamp(0.0, 1.0);
-        self.caret.step(if leaving { 0.0 } else { 1.0 }, 34.0, 1.0, dt);
+        self.caret
+            .step(if leaving { 0.0 } else { 1.0 }, 34.0, 1.0, dt);
 
         let wants_open = match self.status {
             Status::Done | Status::Hidden => 0.0,
@@ -177,7 +217,8 @@ impl Animator {
         self.taut.step(on(!recording), 24.0, 1.0, dt);
         self.pins
             .step(on(self.status == Status::HandsFree), 20.0, 0.62, dt);
-        self.cold.step(on(self.status == Status::Working), 14.0, 1.0, dt);
+        self.cold
+            .step(on(self.status == Status::Working), 14.0, 1.0, dt);
         self.failure
             .step(on(self.status == Status::Failed), 13.0, 0.6, dt);
     }
@@ -264,7 +305,11 @@ impl Animator {
                     spread: 0.30 + 0.70 * (1.0 - u * u).clamp(0.0, 1.0),
                     bead: bead.map_or(0.0, |b| {
                         let behind = b - u;
-                        if behind >= 0.0 { (-behind * 3.4).exp() } else { (behind * 26.0).exp() }
+                        if behind >= 0.0 {
+                            (-behind * 3.4).exp()
+                        } else {
+                            (behind * 26.0).exp()
+                        }
                     }),
                 };
                 if inside > 0.0 {
@@ -314,13 +359,19 @@ impl Animator {
                     if self.pins.value > 0.01 && !self.reduced_motion {
                         let angle = (y * 2.2).atan2(x) / std::f32::consts::TAU;
                         let turn = (angle - self.time * 0.19).rem_euclid(1.0);
-                        rim_light += 0.95 * self.pins.value.min(1.0) * turn.powi(6) * smooth(1.0, 0.93, turn);
+                        rim_light += 0.95
+                            * self.pins.value.min(1.0)
+                            * turn.powi(6)
+                            * smooth(1.0, 0.93, turn);
                     }
                     p.add(mix(IVORY, AMBER, 0.35), rim * rim_light * cover);
 
                     if caret > 0.0 {
                         let d = capsule_distance(x, y, caret_half, caret_half.0);
-                        p.add(AMBER, 0.30 * caret * ink * cover * (-d.max(0.0) / 5.0).exp());
+                        p.add(
+                            AMBER,
+                            0.30 * caret * ink * cover * (-d.max(0.0) / 5.0).exp(),
+                        );
                         p.over(IVORY, caret * (0.5 - d * scale).clamp(0.0, 1.0));
                     }
 
@@ -342,7 +393,10 @@ impl Animator {
                                 col.spread * (1.0 - 0.75 * self.taut.value)
                             };
                             let dim = 1.0 - 0.50 * self.cold.value.clamp(0.0, 1.0);
-                            p.add(col.color[k], light * share * dim * (0.42 * near + 0.105 * far));
+                            p.add(
+                                col.color[k],
+                                light * share * dim * (0.42 * near + 0.105 * far),
+                            );
                             let heart = mix(col.color[k], IVORY, if k == 0 { 0.72 } else { 0.25 });
                             p.over(heart, core * light * share * dim);
                             if k == 0 && col.bead > 0.004 {
@@ -503,7 +557,13 @@ mod tests {
             for _ in 0..12 {
                 a.advance(0.033, 1.0);
                 let f = a.render(1.5);
-                assert!(f.rgba.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+                assert!(
+                    f.rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| p[..3].iter().all(|c| *c <= p[3]))
+                );
             }
         }
     }

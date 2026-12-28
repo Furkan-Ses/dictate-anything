@@ -93,7 +93,11 @@ impl Gesture {
 
     /// The dictation was started or ended by something other than the key.
     pub fn sync(&mut self, recording: bool) {
-        self.state = if recording { State::Locked } else { State::Idle };
+        self.state = if recording {
+            State::Locked
+        } else {
+            State::Idle
+        };
     }
 }
 
@@ -123,7 +127,10 @@ mod tests {
     #[test]
     fn hold_to_talk() {
         use Command::{Commit, Hold, Prepare};
-        assert_eq!(play(&[(0, TriggerDown), (900, TriggerUp)]), [Prepare, Hold, Commit]);
+        assert_eq!(
+            play(&[(0, TriggerDown), (900, TriggerUp)]),
+            [Prepare, Hold, Commit]
+        );
     }
 
     #[test]
@@ -144,18 +151,30 @@ mod tests {
     #[test]
     fn shortcuts_and_single_taps_type_nothing() {
         use Command::{Discard, Hold, Prepare};
-        assert_eq!(play(&[(0, TriggerDown), (50, OtherDown), (90, TriggerUp)]), [Prepare, Discard]);
+        assert_eq!(
+            play(&[(0, TriggerDown), (50, OtherDown), (90, TriggerUp)]),
+            [Prepare, Discard]
+        );
         assert_eq!(
             play(&[(0, TriggerDown), (400, OtherDown), (600, TriggerUp)]),
             [Prepare, Hold, Discard]
         );
-        assert_eq!(play(&[(0, TriggerDown), (60, TriggerUp)]), [Prepare, Discard]);
+        assert_eq!(
+            play(&[(0, TriggerDown), (60, TriggerUp)]),
+            [Prepare, Discard]
+        );
     }
 
     #[test]
     fn escape_cancels_hands_free() {
         use Command::{Discard, Lock, Prepare};
-        let keys = [(0, TriggerDown), (60, TriggerUp), (200, TriggerDown), (260, TriggerUp), (900, Escape)];
+        let keys = [
+            (0, TriggerDown),
+            (60, TriggerUp),
+            (200, TriggerDown),
+            (260, TriggerUp),
+            (900, Escape),
+        ];
         assert_eq!(play(&keys), [Prepare, Lock, Discard]);
     }
 }

@@ -237,7 +237,10 @@ impl FromStr for Trigger {
             return Ok(Self::F(n));
         }
         let names: Vec<_> = TRIGGER_NAMES.iter().take(10).map(|(n, _)| *n).collect();
-        bail!("unknown key '{s}'. Use f1 to f24 or one of: {}", names.join(", "))
+        bail!(
+            "unknown key '{s}'. Use f1 to f24 or one of: {}",
+            names.join(", ")
+        )
     }
 }
 
@@ -278,7 +281,10 @@ pub fn data_dir() -> PathBuf {
 }
 
 fn base_dir(variable: &str, system: Option<PathBuf>) -> PathBuf {
-    match std::env::var_os(format!("{}_{variable}", APP.to_uppercase().replace('-', "_"))) {
+    match std::env::var_os(format!(
+        "{}_{variable}",
+        APP.to_uppercase().replace('-', "_")
+    )) {
         Some(dir) if !dir.is_empty() => dir.into(),
         _ => system.unwrap_or_else(|| ".".into()).join(APP),
     }
@@ -345,7 +351,10 @@ impl Config {
                 Err(e) => reason.get_or_insert(e),
             };
         }
-        bail!("cannot set {name}: {}", reason.map_or_else(String::new, |e| e.message().to_string()))
+        bail!(
+            "cannot set {name}: {}",
+            reason.map_or_else(String::new, |e| e.message().to_string())
+        )
     }
 }
 
@@ -360,7 +369,10 @@ pub fn api_key(engine: EngineKind) -> Result<String> {
         return Ok(key.trim().to_string());
     }
     read_credentials()?.remove(engine.name()).with_context(|| {
-        format!("no API key for {0}. Run: {COMMAND} key set {0}", engine.name())
+        format!(
+            "no API key for {0}. Run: {COMMAND} key set {0}",
+            engine.name()
+        )
     })
 }
 
@@ -390,8 +402,9 @@ fn read_credentials() -> Result<BTreeMap<String, String>> {
     let path = credentials_path();
     match std::fs::read_to_string(&path) {
         // The parser's message would quote the line, and with it the key.
-        Ok(text) => toml::from_str(&text)
-            .map_err(|_| anyhow::anyhow!("{} is not valid", path.display())),
+        Ok(text) => {
+            toml::from_str(&text).map_err(|_| anyhow::anyhow!("{} is not valid", path.display()))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
     }
@@ -426,7 +439,10 @@ mod tests {
     fn default_settings_survive_a_round_trip() {
         let text = toml::to_string_pretty(&Config::default()).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), Config::default());
-        assert!(toml::from_str::<Config>("engin = \"local\"").is_err(), "typos must be reported");
+        assert!(
+            toml::from_str::<Config>("engin = \"local\"").is_err(),
+            "typos must be reported"
+        );
     }
 
     #[test]
@@ -458,7 +474,10 @@ mod tests {
 
     #[test]
     fn trigger_names() {
-        assert_eq!("Right Option".parse::<Trigger>().unwrap(), Trigger::RightAlt);
+        assert_eq!(
+            "Right Option".parse::<Trigger>().unwrap(),
+            Trigger::RightAlt
+        );
         assert_eq!(Trigger::RightAlt.to_string(), "right_alt");
         assert!("f25".parse::<Trigger>().is_err());
         assert!("space".parse::<Trigger>().is_err());
