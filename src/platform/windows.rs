@@ -792,12 +792,21 @@ mod tests {
     #[ignore = "needs a desktop session and takes over the keyboard"]
     fn types_and_watches_on_a_real_desktop() {
         let text = "Merhaba dünya, 你好 👋 test";
+        // A stuck system call would otherwise hang the run without a word.
+        thread::spawn(|| {
+            thread::sleep(Duration::from_secs(60));
+            eprintln!("watchdog: stuck after the last step above");
+            std::process::exit(3);
+        });
+        eprintln!("step: window");
         let window = edit_box();
+        eprintln!("step: typing");
         let mut typist = Typist::new(&Config::default()).unwrap();
         assert!(typist.focused_app().is_some());
         assert!(typist.ready());
         typist.type_text(&format!("{text}\n")).unwrap();
         pump(1000);
+        eprintln!("step: read back");
         let mut buffer = [0u16; 200];
         // SAFETY: the window is ours.
         let length = unsafe { GetWindowTextW(window, &mut buffer) };
@@ -806,14 +815,19 @@ mod tests {
             format!("{text} ")
         );
 
+        eprintln!("step: clipboard write");
         typist.copy("before").unwrap();
+        eprintln!("step: clipboard read");
         assert_eq!(clipboard(), "before");
 
         let (sender, mut edges) = tokio::sync::mpsc::unbounded_channel();
+        eprintln!("step: hook");
         watch_keys(Trigger::RightCtrl, sender).unwrap();
+        eprintln!("step: select");
         // SAFETY: selects all text of our edit box (EM_SETSEL).
         unsafe { SendMessageW(window, 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1))) };
 
+        eprintln!("step: tap");
         foreign(VK_RCONTROL, false);
         foreign(VK_RCONTROL, false);
         assert!(
@@ -826,6 +840,7 @@ mod tests {
         assert!(!typist.ready(), "a shortcut must reach the app");
         foreign(VIRTUAL_KEY(u16::from(b'C')), true);
         foreign(VK_RCONTROL, true);
+        eprintln!("step: escape");
         foreign(VK_ESCAPE, false);
         foreign(VK_ESCAPE, true);
 
@@ -856,6 +871,7 @@ mod tests {
                 .iter()
                 .any(|c| c.name == "keyboard" && c.ok)
         );
+        eprintln!("step: notify");
         notify("dictate-anything", "test notification");
         pump(1000);
     }

@@ -18,9 +18,11 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings -A clippy::chunks_exact_to_as_chunks -A clippy::approx_constant -A clippy::needless_question_mark
       - run: cargo test
       - name: real desktop
+        timeout-minutes: 4
         if: success() || failure()
         run: cargo test --lib -- --ignored --test-threads=1 --nocapture
       - name: demo and screenshot
+        timeout-minutes: 4
         if: success() || failure()
         shell: pwsh
         run: |
@@ -44,6 +46,7 @@ jobs:
           if ($demo.ExitCode -ne 0) { throw "demo failed" }
           Stop-Process -Id $notepad.Id -ErrorAction SilentlyContinue
       - name: service
+        timeout-minutes: 4
         if: success() || failure()
         shell: pwsh
         run: |
