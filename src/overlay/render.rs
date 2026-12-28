@@ -230,9 +230,12 @@ impl Animator {
         let cx = WIDTH / 2.0 + shake;
         let half = (body_w / 2.0, body_h / 2.0);
         let radius = half.0.min(half.1);
-        // The caret is a line of ivory light; the capsule it opens into is dark.
-        let ink = smooth(0.02, 0.30, open);
-        let inside = smooth(0.45, 0.95, open);
+        // The caret is a line of ivory light. The dark capsule grows around it and the caret
+        // dissolves into the threads.
+        let ink = smooth(0.0, 0.05, open);
+        let inside = smooth(0.18, 0.72, open);
+        let caret = 1.0 - smooth(0.10, 0.52, open);
+        let caret_half = (CARET.0 / 2.0, caret_h / 2.0);
         let reach = CAPSULE.0 / 2.0 - THREAD_INSET;
         let gap = self.failure.value.max(0.0) * 0.17;
         let bead = self.bead();
@@ -314,6 +317,12 @@ impl Animator {
                         rim_light += 0.95 * self.pins.value.min(1.0) * turn.powi(6) * smooth(1.0, 0.93, turn);
                     }
                     p.add(mix(IVORY, AMBER, 0.35), rim * rim_light * cover);
+
+                    if caret > 0.0 {
+                        let d = capsule_distance(x, y, caret_half, caret_half.0);
+                        p.add(AMBER, 0.30 * caret * ink * cover * (-d.max(0.0) / 5.0).exp());
+                        p.over(IVORY, caret * (0.5 - d * scale).clamp(0.0, 1.0));
+                    }
 
                     let clip = cover * inside * smooth(-1.0, -5.0, d);
                     if clip > 0.0 && col.past_end < 15.0 {
