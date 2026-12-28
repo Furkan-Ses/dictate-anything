@@ -10,7 +10,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Audio, SAMPLE_RATE, Update, wire};
+use super::{Audio, MAX_TEXT, SAMPLE_RATE, Update, wire};
 use crate::config::{Config, EngineKind, api_key};
 
 const URL: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
@@ -131,6 +131,14 @@ async fn transcribe_at(
                         t if token.is_final => update.confirmed.push_str(t),
                         t => update.tentative.push_str(t),
                     }
+                    if text
+                        .len()
+                        .saturating_add(update.confirmed.len())
+                        .saturating_add(update.tentative.len())
+                        > MAX_TEXT
+                    {
+                        bail!("soniox: the answer is too long");
+                    }
                 }
                 text.push_str(&update.confirmed);
                 guess.clone_from(&update.tentative);
@@ -227,5 +235,24 @@ mod tests {
         })
         .await;
         assert_eq!(run(&url, 0).await.0.unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn oversized_transcript_is_rejected() {
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            let chunk = format!(
+                r#"{{"tokens":[{{"text":"{}","is_final":true}}]}}"#,
+                "w".repeat(64 * 1024)
+            );
+            for _ in 0..20 {
+                if s.send(Message::text(chunk.clone())).await.is_err() {
+                    return;
+                }
+            }
+            while s.next().await.is_some() {}
+        })
+        .await;
+        let err = run(&url, 100).await.0.unwrap_err().to_string();
+        assert!(err.contains("too long"), "{err}");
     }
 }

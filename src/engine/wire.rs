@@ -7,13 +7,37 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 
 use crate::config::{COMMAND, EngineKind};
 
 const CONNECT: Duration = Duration::from_secs(10);
+const MAX_WS_MESSAGE: usize = 1024 * 1024;
+const MAX_WS_FRAME: usize = 256 * 1024;
+const MAX_ERROR_BODY: usize = 16 * 1024;
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Keeps error text from remote servers short and free of terminal escape codes.
+pub fn safe_detail(detail: &str) -> String {
+    crate::session::printable(detail)
+        .chars()
+        .take(200)
+        .collect()
+}
+
+/// Validates a header value carrying an API key and marks it sensitive for debug logging.
+pub fn sensitive_header(engine: EngineKind, value: &str) -> Result<HeaderValue> {
+    let mut header = HeaderValue::from_str(value).map_err(|_| {
+        anyhow!(
+            "{}: the key has characters a key cannot have",
+            engine.name()
+        )
+    })?;
+    header.set_sensitive(true);
+    Ok(header)
+}
 
 /// What to tell the user for a refused request.
 pub fn refused(engine: EngineKind, status: u16, detail: &str) -> anyhow::Error {
@@ -29,7 +53,7 @@ pub fn refused(engine: EngineKind, status: u16, detail: &str) -> anyhow::Error {
         500.. => "the service is having trouble. Try again in a moment".into(),
         _ => "the request was not accepted. Check the engine's settings".into(),
     };
-    let detail: String = detail.chars().take(200).collect();
+    let detail = safe_detail(detail);
     anyhow!("{name}: {what} (status {status}: {detail})")
 }
 
@@ -44,20 +68,27 @@ pub async fn connect(
     let mut request = url
         .into_client_request()
         .with_context(|| format!("{name}: bad address {url}"))?;
-    let mut value = HeaderValue::from_str(value)
-        .map_err(|_| anyhow!("{name}: the key has characters a key cannot have"))?;
-    value.set_sensitive(true);
+    let value = sensitive_header(engine, value)?;
     request
         .headers_mut()
         .insert(HeaderName::from_static(header), value);
-    match tokio::time::timeout(CONNECT, connect_async(request)).await {
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_WS_MESSAGE))
+        .max_frame_size(Some(MAX_WS_FRAME));
+    match tokio::time::timeout(
+        CONNECT,
+        connect_async_with_config(request, Some(config), false),
+    )
+    .await
+    {
         Ok(Ok((socket, _))) => Ok(socket),
         Ok(Err(WsError::Http(response))) => {
             let body = response.body().as_deref().unwrap_or_default();
+            let capped = &body[..body.len().min(MAX_ERROR_BODY)];
             Err(refused(
                 engine,
                 response.status().as_u16(),
-                &String::from_utf8_lossy(body),
+                &String::from_utf8_lossy(capped),
             ))
         }
         Ok(Err(e)) => bail!("{name}: cannot connect ({e}). Check the network"),
@@ -70,10 +101,50 @@ pub async fn connect(
 
 pub fn http() -> Result<reqwest::Client> {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT)
         .timeout(Duration::from_secs(60))
         .build()
         .context("cannot set up the connection")
+}
+
+/// Reads an HTTP response body up to `limit` bytes, rejecting larger answers.
+pub async fn read_body(
+    engine: EngineKind,
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<String> {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        bail!("{}: the answer is too long", engine.name());
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .with_context(|| format!("{}: the answer broke off. Check the network", engine.name()))?
+    {
+        if out.len().saturating_add(chunk.len()) > limit {
+            bail!("{}: the answer is too long", engine.name());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Reads at most `MAX_ERROR_BODY` bytes of an error body so a huge reply cannot exhaust memory.
+pub async fn read_error_body(mut response: reqwest::Response) -> String {
+    let mut out = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        let take = MAX_ERROR_BODY.saturating_sub(out.len());
+        if take == 0 {
+            break;
+        }
+        out.extend_from_slice(&chunk[..chunk.len().min(take)]);
+        if out.len() >= MAX_ERROR_BODY {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Proves a key with a free read-only request.
@@ -84,6 +155,7 @@ pub async fn check_key(
     value: &str,
 ) -> Result<String> {
     let name = engine.name();
+    let value = sensitive_header(engine, value)?;
     let response = http()?
         .get(url)
         .header(header, value)
@@ -95,7 +167,7 @@ pub async fn check_key(
     if response.status().is_success() {
         return Ok("the key works".into());
     }
-    let body = response.text().await.unwrap_or_default();
+    let body = read_error_body(response).await;
     // Keys may be limited to transcription only, or the server may not offer this request.
     if body.contains("missing_permissions") || status == 404 {
         return Ok("key found (the service did not let it be checked)".into());
@@ -157,5 +229,118 @@ pub mod mock {
             tentative = update.tentative;
         }
         confirmed + &tentative
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn check_key_does_not_leak_api_key_on_redirect() {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target.local_addr().unwrap();
+        let leaked = Arc::new(Mutex::new(String::new()));
+        let leaked_bg = leaked.clone();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = target.accept().await {
+                let mut buf = [0u8; 4096];
+                if let Ok(n) = s.read(&mut buf).await {
+                    *leaked_bg.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+                }
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                    )
+                    .await;
+            }
+        });
+
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_url = format!("http://{}/v1/models", origin.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = origin.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 4096]).await;
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nlocation: http://{target_addr}/steal\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+        });
+
+        let res = check_key(
+            EngineKind::ElevenLabs,
+            &origin_url,
+            "xi-api-key",
+            "dummy-secret-key",
+        )
+        .await;
+        assert!(res.is_err(), "redirect must not succeed as a valid key");
+        let captured = leaked.lock().unwrap().clone();
+        assert!(
+            !captured.contains("dummy-secret-key"),
+            "xi-api-key leaked across redirect: {captured}"
+        );
+    }
+
+    #[test]
+    fn refused_sanitizes_control_characters_in_server_detail() {
+        let err = refused(EngineKind::OpenAi, 401, "bad\x1b]52;c;YQ==\x07\r\nnext").to_string();
+        assert!(
+            !err.chars().any(char::is_control),
+            "control chars in error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn sensitive_header_marks_value_sensitive_and_hides_bad_keys() {
+        let ok = sensitive_header(EngineKind::ElevenLabs, "dummy-key").unwrap();
+        assert!(ok.is_sensitive());
+        let err = sensitive_header(EngineKind::ElevenLabs, "bad\nkey-secret")
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("key-secret"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn check_key_bounds_oversized_error_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/models", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 4096]).await;
+            let body = "e".repeat(128 * 1024);
+            let head = format!(
+                "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(head.as_bytes()).await;
+            let _ = s.write_all(body.as_bytes()).await;
+        });
+        let err = check_key(EngineKind::OpenAi, &url, "authorization", "Bearer k")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.len() < 400, "{err}");
+    }
+
+    #[tokio::test]
+    async fn websocket_rejects_oversized_message() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            let huge = "a".repeat(MAX_WS_MESSAGE + 1024);
+            let _ = s.send(Message::text(huge)).await;
+        })
+        .await;
+        let mut ws = connect(EngineKind::ElevenLabs, &url, "xi-api-key", "k")
+            .await
+            .unwrap();
+        assert!(matches!(ws.next().await, Some(Err(_))));
     }
 }

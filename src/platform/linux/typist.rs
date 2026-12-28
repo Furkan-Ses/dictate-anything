@@ -1,7 +1,9 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use arboard::{Clipboard, GetExtLinux, ImageData, LinuxClipboardKind as Selection, SetExtLinux};
+use arboard::{
+    ClearExtLinux, Clipboard, GetExtLinux, ImageData, LinuxClipboardKind as Selection, SetExtLinux,
+};
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode};
 use x11rb::connection::Connection;
@@ -193,7 +195,7 @@ impl Typist {
             let restored = match old {
                 Saved::Text(t) => self.set(selection, &t),
                 Saved::Image(i) => self.clipboard.set().clipboard(selection).image(i),
-                Saved::Other => Ok(()),
+                Saved::Other => self.clipboard.clear_with().clipboard(selection),
             };
             if let Err(e) = restored {
                 tracing::warn!("cannot restore the clipboard: {e}");

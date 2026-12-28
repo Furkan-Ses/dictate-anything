@@ -19,7 +19,7 @@ Settings live in `config.toml`; `dictate config path` prints where. Change them 
 | `overlay.reduced_motion` | unset | Calmer animation; unset follows the system |
 | `elevenlabs.model` | `scribe_v2_realtime` | ElevenLabs model |
 | `soniox.model` | `stt-rt-v6` | Soniox model |
-| `openai.url` | `https://api.groq.com/openai/v1` | Server address up to and including `/v1` |
+| `openai.url` | `https://api.groq.com/openai/v1` | Server address up to and including `/v1`. It must use `https://`; plain `http://` works only for a server on this computer (`localhost`) |
 | `openai.model` | `whisper-large-v3-turbo` | Model name on that server |
 | `local.model` | `auto` | A name from `dictate models list`, or `auto` to choose by `languages` |
 | `local.threads` | `0` | Processor threads; `0` chooses by core count |

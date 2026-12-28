@@ -480,7 +480,7 @@ fn report_state() {
                 ask_for_microphone();
             }
             let path = data_dir().join(STATE_FILE);
-            let _ = std::fs::create_dir_all(data_dir());
+            let _ = crate::config::create_private_dir(&data_dir());
             loop {
                 // Rewritten even when unchanged, so an old file shows the app is gone.
                 if let Ok(json) = serde_json::to_string(&autoreleasepool(|_| permissions()))
@@ -778,7 +778,7 @@ pub fn install_service() -> Result<()> {
     let agent = agent_path()?;
     stop_agent()?;
     write_bundle(&app)?;
-    std::fs::create_dir_all(data_dir())?;
+    crate::config::create_private_dir(&data_dir())?;
     if let Some(dir) = agent.parent() {
         std::fs::create_dir_all(dir)?;
     }

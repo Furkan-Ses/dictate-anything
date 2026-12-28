@@ -120,6 +120,7 @@ Which offline model suits which language: [docs/languages.md](docs/languages.md)
 - If a dictation fails, its recording is kept on your computer so you can retry with `dictate transcribe --last`. The next failure replaces it.
 - API keys are stored in a file in your settings folder (readable only by you on Linux and macOS) and are not printed by any command.
 - There is no telemetry and no account with this project.
+- **Linux:** the permission rule that `dictate doctor` asks you to add lets every program you run, not only this one, read all keystrokes (passwords included) and type as if it were your keyboard. [How to remove it](docs/install.md#uninstall).
 
 ## Settings and help
 
