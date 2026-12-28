@@ -83,13 +83,14 @@ pub const MODELS: &[Model] = &[
         url: release!("sherpa-onnx-whisper-base.tar.bz2"),
         sha256: "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de",
     },
+    // The 2025-09-09 archive returned garbled English in our benchmark, so stay on this one.
     Model {
         name: "sense-voice",
         languages: SENSE_VOICE,
-        download_mb: 166,
+        download_mb: 163,
         licence: "FunASR Model License 1.1 (SenseVoiceSmall, FunAudioLLM)",
-        url: release!("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2"),
-        sha256: "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63",
+        url: release!("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2"),
+        sha256: "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
     },
 ];
 
