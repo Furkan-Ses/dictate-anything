@@ -47,10 +47,16 @@ pub struct Typist {
     modifiers: Vec<KeyCode>,
     /// Those whose remapper's copy was released while the user still holds the key.
     lifted: Vec<KeyCode>,
-    saved: Option<[Saved; 2]>,
+    saved: [Option<Saved>; 2],
     pasted: String,
     pasted_at: Option<Instant>,
     x11: Option<(RustConnection, u32, u32)>,
+}
+
+/// Drops only the saved clipboard entry when fallback `copy()` intentionally leaves text there,
+/// keeping the saved primary selection so `finish()` still restores or clears it.
+fn keep_primary_only(saved: &mut [Option<Saved>; 2]) {
+    saved[0] = None;
 }
 
 pub(super) fn virtual_keyboard(name: &str) -> std::io::Result<VirtualDevice> {
@@ -100,7 +106,7 @@ impl Typist {
             held: Keyboards::new(vec![KeyCode::KEY_LEFTSHIFT]),
             modifiers,
             lifted: Vec::new(),
-            saved: None,
+            saved: [None, None],
             pasted: String::new(),
             pasted_at: None,
             x11: active_window_source(),
@@ -162,8 +168,8 @@ impl Typist {
         if let Some(at) = self.pasted_at {
             std::thread::sleep(BETWEEN_PASTES.saturating_sub(at.elapsed()));
         }
-        if self.saved.is_none() {
-            self.saved = Some(SELECTIONS.map(|s| self.save(s)));
+        if self.saved.iter().all(Option::is_none) {
+            self.saved = SELECTIONS.map(|s| Some(self.save(s)));
         }
         self.set(Selection::Clipboard, text)
             .context("cannot write the clipboard")?;
@@ -180,13 +186,17 @@ impl Typist {
 
     /// Called once after the last text of a dictation: puts back anything that was borrowed.
     pub fn finish(&mut self) {
-        let Some(saved) = self.saved.take() else {
+        if self.saved.iter().all(Option::is_none) {
             return;
-        };
+        }
+        let saved = [self.saved[0].take(), self.saved[1].take()];
         if let Some(at) = self.pasted_at.take() {
             std::thread::sleep(RESTORE_AFTER.saturating_sub(at.elapsed()));
         }
         for (selection, old) in SELECTIONS.into_iter().zip(saved) {
+            let Some(old) = old else {
+                continue;
+            };
             // Something the user copied in the meantime stays.
             let current = self.clipboard.get().clipboard(selection).text();
             if current.ok().as_deref() != Some(self.pasted.as_str()) {
@@ -194,7 +204,12 @@ impl Typist {
             }
             let restored = match old {
                 Saved::Text(t) => self.set(selection, &t),
-                Saved::Image(i) => self.clipboard.set().clipboard(selection).image(i),
+                Saved::Image(i) => self
+                    .clipboard
+                    .set()
+                    .clipboard(selection)
+                    .exclude_from_history()
+                    .image(i),
                 Saved::Other => self.clipboard.clear_with().clipboard(selection),
             };
             if let Err(e) = restored {
@@ -205,13 +220,17 @@ impl Typist {
 
     /// Leaves text on the clipboard when it could not be typed.
     pub fn copy(&mut self, text: &str) -> Result<()> {
-        self.saved = None;
+        keep_primary_only(&mut self.saved);
         self.set(Selection::Clipboard, text)
             .context("cannot write the clipboard")
     }
 
     fn set(&mut self, selection: Selection, text: &str) -> Result<(), arboard::Error> {
-        self.clipboard.set().clipboard(selection).text(text)
+        self.clipboard
+            .set()
+            .clipboard(selection)
+            .exclude_from_history()
+            .text(text)
     }
 
     fn save(&mut self, selection: Selection) -> Saved {
@@ -228,6 +247,17 @@ impl Typist {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_copy_keeps_primary_selection_to_restore_on_finish() {
+        let mut saved = [Some(Saved::Text("clip".into())), Some(Saved::Other)];
+        keep_primary_only(&mut saved);
+        assert!(saved[0].is_none(), "clipboard fallback stays on clipboard");
+        assert!(
+            matches!(saved[1], Some(Saved::Other)),
+            "primary selection must still be restored or cleared on finish"
+        );
+    }
 
     /// Needs /dev/uinput. The device is grabbed first, so the desktop never sees the keys.
     #[test]

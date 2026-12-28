@@ -484,7 +484,7 @@ fn report_state() {
             loop {
                 // Rewritten even when unchanged, so an old file shows the app is gone.
                 if let Ok(json) = serde_json::to_string(&autoreleasepool(|_| permissions()))
-                    && let Err(e) = std::fs::write(&path, json)
+                    && let Err(e) = crate::config::write_private_bytes(&path, json.as_bytes())
                 {
                     tracing::warn!("cannot write {}: {e}", path.display());
                 }
@@ -600,7 +600,8 @@ pub fn reduced_motion() -> bool {
 /// Shows a desktop notification. Best effort.
 pub fn notify(title: &str, body: &str) {
     // The texts travel as arguments, never as part of the script.
-    let child = Command::new("/usr/bin/osascript")
+    let mut cmd = Command::new("/usr/bin/osascript");
+    let child = crate::config::clear_key_env(&mut cmd)
         .args(["-e", "on run argv"])
         .args([
             "-e",
@@ -693,7 +694,8 @@ fn agent_plist(executable: &Path, log: &Path) -> String {
 }
 
 fn run_tool(program: &str, args: &[&std::ffi::OsStr]) -> Result<()> {
-    let output = Command::new(program)
+    let mut cmd = Command::new(program);
+    let output = crate::config::clear_key_env(&mut cmd)
         .args(args)
         .output()
         .with_context(|| format!("cannot run {program}"))?;
@@ -779,14 +781,9 @@ pub fn install_service() -> Result<()> {
     stop_agent()?;
     write_bundle(&app)?;
     crate::config::create_private_dir(&data_dir())?;
-    if let Some(dir) = agent.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(
-        &agent,
-        agent_plist(&installed_executable()?, &data_dir().join(LOG_FILE)),
-    )
-    .with_context(|| format!("cannot write {}", agent.display()))?;
+    let plist_text = agent_plist(&installed_executable()?, &data_dir().join(LOG_FILE));
+    crate::config::write_private_bytes(&agent, plist_text.as_bytes())
+        .with_context(|| format!("cannot write {}", agent.display()))?;
 
     let started = SystemTime::now();
     let domain = domain();

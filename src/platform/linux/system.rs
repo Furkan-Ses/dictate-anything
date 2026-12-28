@@ -113,7 +113,8 @@ pub fn checks(config: &Config) -> Vec<Check> {
 
 /// True when the user asked the system for fewer animations.
 pub fn reduced_motion() -> bool {
-    Command::new("gsettings")
+    let mut cmd = Command::new("gsettings");
+    crate::config::clear_key_env(&mut cmd)
         .args(["get", "org.gnome.desktop.interface", "enable-animations"])
         .stderr(Stdio::null())
         .output()
@@ -122,7 +123,8 @@ pub fn reduced_motion() -> bool {
 
 /// Shows a desktop notification. Best effort.
 pub fn notify(title: &str, body: &str) {
-    let child = Command::new("notify-send")
+    let mut cmd = Command::new("notify-send");
+    let child = crate::config::clear_key_env(&mut cmd)
         .args(["--app-name", APP, "--", title, body])
         .spawn();
     if let Ok(mut child) = child {
@@ -147,7 +149,8 @@ fn autostart_path() -> Option<PathBuf> {
 }
 
 fn systemctl(args: &[&str]) -> Result<()> {
-    let out = Command::new("systemctl")
+    let mut cmd = Command::new("systemctl");
+    let out = crate::config::clear_key_env(&mut cmd)
         .arg("--user")
         .args(args)
         .output()
@@ -199,9 +202,7 @@ fn desktop_file(exe: &str) -> String {
 }
 
 fn write(path: &Path, text: &str) -> Result<()> {
-    let dir = path.parent().context("no config folder")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    std::fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
+    crate::config::write_private_bytes(path, text.as_bytes())
 }
 
 fn remove(path: &Path) -> Result<()> {
@@ -295,5 +296,23 @@ mod tests {
         let path = r#"/opt/a b/%$"\x"#;
         assert!(unit_file(path).contains(r#"ExecStart="/opt/a b/%%$$\"\\x" run"#));
         assert!(desktop_file(path).contains(r#"Exec="/opt/a b/%%\\$\\"\\\\x" run"#));
+    }
+
+    #[test]
+    fn service_files_are_written_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("systemd/user");
+        let unit = dir.join("dictate-anything.service");
+        write(&unit, &unit_file("/usr/bin/dictate")).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&unit).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }

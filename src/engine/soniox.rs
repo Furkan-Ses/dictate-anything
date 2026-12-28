@@ -119,7 +119,7 @@ async fn transcribe_at(
                     Some(Ok(_)) => continue,
                 };
                 if let Some(code) = response.error_code {
-                    return Err(wire::refused(KIND, code, &response.error_message));
+                    return Err(wire::refused(KIND, code, &response.error_message, key));
                 }
                 let mut update = Update {
                     utterance_done: response.finished,
@@ -254,5 +254,26 @@ mod tests {
         .await;
         let err = run(&url, 100).await.0.unwrap_err().to_string();
         assert!(err.contains("too long"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn error_event_redacts_echoed_api_key() {
+        let key = "sk_CANARYKEY_soniox_5678";
+        let url = mock::websocket(Duration::ZERO, move |mut s| async move {
+            mock::send(
+                &mut s,
+                &format!(r#"{{"error_code":401,"error_message":"Bad key {key}"}}"#),
+            )
+            .await;
+            mock::next(&mut s).await;
+        })
+        .await;
+        let (updates, _seen) = mpsc::unbounded_channel();
+        let err = transcribe_at(&url, key, &Config::default(), mock::audio(100), updates)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains(key), "key leaked in error: {err}");
+        assert!(err.contains("[redacted]"), "{err}");
     }
 }

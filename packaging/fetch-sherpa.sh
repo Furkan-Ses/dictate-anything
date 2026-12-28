@@ -18,7 +18,7 @@ name=sherpa-onnx-v$version-$kind.tar.bz2
 want=$(awk -v n="$name" '$2 == n { print $1 }' "$here/sherpa-onnx.sha256")
 [ -n "$want" ] || { echo "add the SHA-256 of $name to packaging/sherpa-onnx.sha256" >&2; exit 1; }
 mkdir -p "$2"
-curl -fsSL --proto '=https' --retry 2 -o "$2/$name" \
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -o "$2/$name" \
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$version/$name"
 if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum <"$2/$name"); else got=$(shasum -a 256 <"$2/$name"); fi
 [ "${got%% *}" = "$want" ] || { echo "checksum mismatch for $name (got ${got%% *})" >&2; rm -f "$2/$name"; exit 1; }

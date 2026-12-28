@@ -141,9 +141,92 @@ enum ServiceAction {
     Uninstall,
 }
 
+/// Wire-level transport crates log raw headers (including API keys) and WebSocket payloads
+/// (spoken text, vocabulary, audio) at debug/trace even when headers are marked sensitive.
+const QUIET_WIRE: &[&str] = &[
+    "tungstenite",
+    "tokio_tungstenite",
+    "h2",
+    "hyper",
+    "hyper_util",
+    "reqwest",
+];
+
+fn log_filter(spec: Option<&str>) -> tracing_subscriber::EnvFilter {
+    let cleaned = spec
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|part| {
+                    if part.is_empty() {
+                        return false;
+                    }
+                    let target = part.split_once('=').map_or(*part, |(t, _)| t).trim();
+                    !QUIET_WIRE.iter().any(|&w| {
+                        target == w
+                            || target
+                                .strip_prefix(w)
+                                .is_some_and(|rest| rest.starts_with("::"))
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .filter(|s| !s.is_empty());
+    let mut filter = cleaned
+        .as_deref()
+        .and_then(|s| tracing_subscriber::EnvFilter::try_new(s).ok())
+        .unwrap_or_else(|| tracing_subscriber::EnvFilter::new("warn,dictate_anything=info"));
+    for target in QUIET_WIRE {
+        if let Ok(directive) = format!("{target}=warn").parse() {
+            filter = filter.add_directive(directive);
+        }
+    }
+    filter
+}
+
+/// Prevents crashes from dumping in-memory API keys, recordings or clipboard contents to disk.
+#[cfg(unix)]
+fn disable_core_dumps() {
+    #[repr(C)]
+    struct Rlimit {
+        cur: u64,
+        max: u64,
+    }
+    const RLIMIT_CORE: i32 = 4;
+    unsafe extern "C" {
+        fn setrlimit(resource: i32, rlim: *const Rlimit) -> i32;
+    }
+    let zero = Rlimit { cur: 0, max: 0 };
+    // SAFETY: `zero` is a valid `rlimit` struct for the duration of the call.
+    unsafe {
+        setrlimit(RLIMIT_CORE, &zero);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        const PR_SET_DUMPABLE: i32 = 4;
+        unsafe extern "C" {
+            fn prctl(
+                option: i32,
+                arg2: std::ffi::c_ulong,
+                arg3: std::ffi::c_ulong,
+                arg4: std::ffi::c_ulong,
+                arg5: std::ffi::c_ulong,
+            ) -> i32;
+        }
+        // SAFETY: PR_SET_DUMPABLE with 0 disables core dumps and non-root ptrace attachment.
+        unsafe {
+            prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn disable_core_dumps() {}
+
 fn main() -> ExitCode {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,dictate_anything=info"));
+    disable_core_dumps();
+    let filter = log_filter(std::env::var("RUST_LOG").ok().as_deref());
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
@@ -588,5 +671,50 @@ mod tests {
         for (keys, _) in SUGGESTIONS {
             assert!(parse_hotkey(keys).is_ok(), "{keys}");
         }
+    }
+
+    #[test]
+    fn log_filter_blocks_wire_crate_trace_even_when_requested() {
+        for spec in [
+            "trace",
+            "debug",
+            "tungstenite=trace",
+            "tungstenite::handshake::client=trace,dictate_anything=debug",
+            "reqwest=trace,h2::codec=trace",
+        ] {
+            let rendered = log_filter(Some(spec)).to_string();
+            assert!(
+                !rendered.contains("tungstenite=trace")
+                    && !rendered.contains("tungstenite::handshake::client=trace")
+                    && !rendered.contains("reqwest=trace")
+                    && !rendered.contains("h2::codec=trace"),
+                "wire trace survived for {spec:?}: {rendered}"
+            );
+            for target in QUIET_WIRE {
+                assert!(
+                    rendered.contains(&format!("{target}=warn")),
+                    "{target}=warn missing for {spec:?}: {rendered}"
+                );
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn disable_core_dumps_marks_process_undumpable() {
+        const PR_GET_DUMPABLE: i32 = 3;
+        unsafe extern "C" {
+            fn prctl(
+                option: i32,
+                arg2: std::ffi::c_ulong,
+                arg3: std::ffi::c_ulong,
+                arg4: std::ffi::c_ulong,
+                arg5: std::ffi::c_ulong,
+            ) -> i32;
+        }
+        disable_core_dumps();
+        // SAFETY: PR_GET_DUMPABLE only queries the current process dumpable flag.
+        let dumpable = unsafe { prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        assert_eq!(dumpable, 0, "process must not be dumpable");
     }
 }

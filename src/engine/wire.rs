@@ -19,9 +19,15 @@ const MAX_ERROR_BODY: usize = 16 * 1024;
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Keeps error text from remote servers short and free of terminal escape codes.
-pub fn safe_detail(detail: &str) -> String {
-    crate::session::printable(detail)
+/// Keeps error text from remote servers short, free of terminal escape codes and free of the key.
+pub fn safe_detail(detail: &str, secret: &str) -> String {
+    let raw = secret.strip_prefix("Bearer ").unwrap_or(secret).trim();
+    let redacted = if !raw.is_empty() {
+        detail.replace(raw, "[redacted]")
+    } else {
+        detail.to_string()
+    };
+    crate::session::printable(&redacted)
         .chars()
         .take(200)
         .collect()
@@ -40,7 +46,7 @@ pub fn sensitive_header(engine: EngineKind, value: &str) -> Result<HeaderValue> 
 }
 
 /// What to tell the user for a refused request.
-pub fn refused(engine: EngineKind, status: u16, detail: &str) -> anyhow::Error {
+pub fn refused(engine: EngineKind, status: u16, detail: &str, secret: &str) -> anyhow::Error {
     let name = engine.name();
     let what = match status {
         401 | 403 => format!("the key was refused. Run: {COMMAND} key set {name}"),
@@ -53,7 +59,7 @@ pub fn refused(engine: EngineKind, status: u16, detail: &str) -> anyhow::Error {
         500.. => "the service is having trouble. Try again in a moment".into(),
         _ => "the request was not accepted. Check the engine's settings".into(),
     };
-    let detail = safe_detail(detail);
+    let detail = safe_detail(detail, secret);
     anyhow!("{name}: {what} (status {status}: {detail})")
 }
 
@@ -68,10 +74,10 @@ pub async fn connect(
     let mut request = url
         .into_client_request()
         .with_context(|| format!("{name}: bad address {url}"))?;
-    let value = sensitive_header(engine, value)?;
+    let header_value = sensitive_header(engine, value)?;
     request
         .headers_mut()
-        .insert(HeaderName::from_static(header), value);
+        .insert(HeaderName::from_static(header), header_value);
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_WS_MESSAGE))
         .max_frame_size(Some(MAX_WS_FRAME));
@@ -89,6 +95,7 @@ pub async fn connect(
                 engine,
                 response.status().as_u16(),
                 &String::from_utf8_lossy(capped),
+                value,
             ))
         }
         Ok(Err(e)) => bail!("{name}: cannot connect ({e}). Check the network"),
@@ -155,10 +162,10 @@ pub async fn check_key(
     value: &str,
 ) -> Result<String> {
     let name = engine.name();
-    let value = sensitive_header(engine, value)?;
+    let header_value = sensitive_header(engine, value)?;
     let response = http()?
         .get(url)
-        .header(header, value)
+        .header(header, header_value)
         .timeout(CONNECT)
         .send()
         .await
@@ -172,7 +179,7 @@ pub async fn check_key(
     if body.contains("missing_permissions") || status == 404 {
         return Ok("key found (the service did not let it be checked)".into());
     }
-    Err(refused(engine, status, &body))
+    Err(refused(engine, status, &body, value))
 }
 
 /// Stand-ins for the services, for tests.
@@ -289,11 +296,82 @@ mod tests {
 
     #[test]
     fn refused_sanitizes_control_characters_in_server_detail() {
-        let err = refused(EngineKind::OpenAi, 401, "bad\x1b]52;c;YQ==\x07\r\nnext").to_string();
+        let err = refused(
+            EngineKind::OpenAi,
+            401,
+            "bad\x1b]52;c;YQ==\x07\r\nnext",
+            "k",
+        )
+        .to_string();
         assert!(
             !err.chars().any(char::is_control),
             "control chars in error: {err:?}"
         );
+    }
+
+    #[test]
+    fn refused_redacts_echoed_api_key_even_at_truncation_boundary() {
+        let key = "sk_CANARYKEY_9f8e7d6c5b4a3210";
+        let short = refused(
+            EngineKind::OpenAi,
+            401,
+            &format!("Incorrect key: Bearer {key}"),
+            &format!("Bearer {key}"),
+        )
+        .to_string();
+        assert!(!short.contains("CANARYKEY"), "key leaked in error: {short}");
+        assert!(short.contains("[redacted]"), "{short}");
+
+        let detail = format!("{}Incorrect key: Bearer {key}", "x".repeat(175));
+        let err = refused(EngineKind::OpenAi, 401, &detail, &format!("Bearer {key}")).to_string();
+        assert!(
+            !err.contains("sk_") && !err.contains("CANARYKEY"),
+            "partial key leaked across 200-char truncation boundary: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_key_and_connect_redact_echoed_api_key() {
+        let key = "sk_CANARYKEY_9f8e7d6c5b4a3210";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let _ = s.read(&mut [0u8; 4096]).await;
+                let body = format!(r#"{{"error":"Incorrect API key provided: Bearer {key}"}}"#);
+                let reply = format!(
+                    "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        let http_err = check_key(
+            EngineKind::OpenAi,
+            &format!("http://{addr}/v1/models"),
+            "authorization",
+            &format!("Bearer {key}"),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            !http_err.contains(key),
+            "key leaked in check_key: {http_err}"
+        );
+
+        let ws_err = connect(
+            EngineKind::ElevenLabs,
+            &format!("ws://{addr}/v1/speech-to-text/realtime"),
+            "xi-api-key",
+            key,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(!ws_err.contains(key), "key leaked in ws connect: {ws_err}");
     }
 
     #[test]
