@@ -99,6 +99,10 @@ impl Gesture {
             State::Idle
         };
     }
+
+    pub fn is_idle(&self) -> bool {
+        matches!(self.state, State::Idle)
+    }
 }
 
 #[cfg(test)]

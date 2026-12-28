@@ -46,7 +46,7 @@ pub async fn transcribe(
 }
 
 pub async fn verify(_config: &Config) -> Result<String> {
-    wire::check_key(KIND, MODELS, HEADER, &api_key(KIND)?).await
+    wire::check_key(KIND.name(), MODELS, HEADER, &api_key(KIND)?).await
 }
 
 fn address(base: &str, config: &Config) -> Result<String> {

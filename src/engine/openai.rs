@@ -18,50 +18,12 @@ pub async fn transcribe(config: &Config, audio: Audio) -> Result<String> {
 pub async fn verify(config: &Config) -> Result<String> {
     let url = endpoint(&config.openai.url, "models")?;
     let bearer = format!("Bearer {}", api_key(KIND)?);
-    wire::check_key(KIND, &url, "authorization", &bearer).await
-}
-
-fn is_loopback(url: &reqwest::Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    let ip = host.trim_start_matches('[').trim_end_matches(']');
-    ip.parse::<std::net::IpAddr>()
-        .is_ok_and(|addr| addr.is_loopback())
+    wire::check_key(KIND.name(), &url, "authorization", &bearer).await
 }
 
 /// Checks `openai.url` before sending API keys or audio, requiring HTTPS except on loopback.
 fn endpoint(base: &str, suffix: &str) -> Result<String> {
-    if base.chars().any(char::is_control) {
-        bail!("openai: invalid openai.url. Check the settings");
-    }
-    let parsed = reqwest::Url::parse(base)
-        .with_context(|| format!("openai: invalid openai.url '{base}'. Check the settings"))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        bail!("openai: openai.url must not contain credentials. Use: dictate key set openai");
-    }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
-        bail!("openai: openai.url must not have a query or fragment. Check the settings");
-    }
-    match parsed.scheme() {
-        "https" => {}
-        "http" if is_loopback(&parsed) => {}
-        "http" => bail!(
-            "openai: openai.url must use https:// so your API key and voice stay private \
-             (http:// is allowed only for localhost)"
-        ),
-        other => bail!("openai: unsupported address scheme '{other}' in openai.url"),
-    }
-    if parsed.host_str().is_none() {
-        bail!("openai: openai.url has no host. Check the settings");
-    }
-    Ok(format!(
-        "{}/{suffix}",
-        parsed.as_str().trim_end_matches('/')
-    ))
+    Ok(wire::endpoint(KIND.name(), "openai.url", base, suffix)?.0)
 }
 
 fn form(config: &Config, wav: Vec<u8>) -> Form {
@@ -99,7 +61,7 @@ pub fn fuzz_response(body: &str) -> Result<String> {
 
 #[cfg(fuzzing)]
 pub fn fuzz_refused(status: u16, detail: &str) -> String {
-    wire::refused(KIND, status, detail, "k").to_string()
+    wire::refused(KIND.name(), status, detail, "k").to_string()
 }
 
 pub(crate) async fn transcribe_at(
@@ -109,7 +71,7 @@ pub(crate) async fn transcribe_at(
     mut audio: Audio,
 ) -> Result<String> {
     let url = endpoint(base, "audio/transcriptions")?;
-    let auth = wire::sensitive_header(KIND, &format!("Bearer {key}"))?;
+    let auth = wire::sensitive_header(KIND.name(), &format!("Bearer {key}"))?;
     let mut samples = Vec::new();
     while let Some(chunk) = audio.recv().await {
         samples.extend(chunk);
@@ -146,9 +108,9 @@ pub(crate) async fn transcribe_at(
         let status = response.status();
         if !status.is_success() {
             let body = wire::read_error_body(response).await;
-            return Err(wire::refused(KIND, status.as_u16(), &body, key));
+            return Err(wire::refused(KIND.name(), status.as_u16(), &body, key));
         }
-        let body = wire::read_body(KIND, response, MAX_TEXT).await?;
+        let body = wire::read_body(KIND.name(), response, MAX_TEXT).await?;
         return parse_response(&body);
     }
 }

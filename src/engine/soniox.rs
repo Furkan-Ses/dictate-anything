@@ -47,7 +47,7 @@ pub async fn transcribe(
 
 pub async fn verify(_config: &Config) -> Result<String> {
     let bearer = format!("Bearer {}", api_key(KIND)?);
-    wire::check_key(KIND, MODELS, "authorization", &bearer).await
+    wire::check_key(KIND.name(), MODELS, "authorization", &bearer).await
 }
 
 fn start_message(config: &Config) -> Message {
@@ -93,7 +93,12 @@ fn apply_message(
     let response = serde_json::from_str::<Response>(raw)
         .map_err(|_| anyhow!("soniox: unreadable answer from the service"))?;
     if let Some(code) = response.error_code {
-        return Err(wire::refused(KIND, code, &response.error_message, secret));
+        return Err(wire::refused(
+            KIND.name(),
+            code,
+            &response.error_message,
+            secret,
+        ));
     }
     let mut update = Update {
         utterance_done: response.finished,

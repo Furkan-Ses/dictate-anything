@@ -47,6 +47,52 @@ impl EngineKind {
     }
 }
 
+pub const CLEANUP_KEY_VAR: &str = "CLEANUP_API_KEY";
+
+/// Anything that can hold a stored API key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum)]
+#[value(rename_all = "lowercase")]
+pub enum KeyTarget {
+    ElevenLabs,
+    Soniox,
+    OpenAi,
+    Local,
+    Cleanup,
+}
+
+impl KeyTarget {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ElevenLabs => "elevenlabs",
+            Self::Soniox => "soniox",
+            Self::OpenAi => "openai",
+            Self::Local => "local",
+            Self::Cleanup => "cleanup",
+        }
+    }
+
+    pub fn key_variable(self) -> Option<&'static str> {
+        match self {
+            Self::ElevenLabs => EngineKind::ElevenLabs.key_variable(),
+            Self::Soniox => EngineKind::Soniox.key_variable(),
+            Self::OpenAi => EngineKind::OpenAi.key_variable(),
+            Self::Local => None,
+            Self::Cleanup => Some(CLEANUP_KEY_VAR),
+        }
+    }
+}
+
+impl From<EngineKind> for KeyTarget {
+    fn from(engine: EngineKind) -> Self {
+        match engine {
+            EngineKind::ElevenLabs => Self::ElevenLabs,
+            EngineKind::Soniox => Self::Soniox,
+            EngineKind::OpenAi => Self::OpenAi,
+            EngineKind::Local => Self::Local,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -61,10 +107,13 @@ pub struct Config {
     pub hotkey: Hotkey,
     /// Type while you speak. Off: type everything at the end.
     pub live: bool,
-    /// Leave out filler words where the engine can do that.
+    /// Leave out filler words.
     pub remove_fillers: bool,
     /// Microphone name as shown by `doctor`; unset means the system default.
     pub microphone: Option<String>,
+    /// Heard text -> wanted text, applied during live typing and final output.
+    pub replacements: BTreeMap<String, String>,
+    pub cleanup: CleanupConfig,
     pub overlay: OverlayConfig,
     pub elevenlabs: ElevenLabsConfig,
     pub soniox: SonioxConfig,
@@ -83,12 +132,62 @@ impl Default for Config {
             live: true,
             remove_fillers: true,
             microphone: None,
+            replacements: BTreeMap::new(),
+            cleanup: CleanupConfig::default(),
             overlay: OverlayConfig::default(),
             elevenlabs: ElevenLabsConfig::default(),
             soniox: SonioxConfig::default(),
             openai: OpenAiConfig::default(),
             local: LocalConfig::default(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CleanupConfig {
+    /// Second key or combination that sends the transcript through a chat model before typing.
+    pub hotkey: Option<Hotkey>,
+    /// Base address of an OpenAI-compatible chat server, up to and including `/v1`.
+    pub url: Option<String>,
+    /// Model name on that server.
+    pub model: Option<String>,
+}
+
+impl CleanupConfig {
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// True only when key, address and model are all configured.
+    pub fn is_enabled(&self) -> bool {
+        self.hotkey.is_some() && self.url().is_some() && self.model().is_some()
+    }
+
+    pub fn any_set(&self) -> bool {
+        self.hotkey.is_some() || self.url().is_some() || self.model().is_some()
+    }
+
+    /// Settings that are still unset when clean-up is only partly configured.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.hotkey.is_none() {
+            out.push("cleanup.hotkey");
+        }
+        if self.url().is_none() {
+            out.push("cleanup.url");
+        }
+        if self.model().is_none() {
+            out.push("cleanup.model");
+        }
+        out
     }
 }
 
@@ -392,6 +491,17 @@ impl Hotkey {
         self.keys().any(|k| !k.is_modifier())
     }
 
+    /// True when pressing `other` can satisfy every part of `self`.
+    fn contained_in(self, other: Self) -> bool {
+        let overlaps = |a: Part, b: Part| a.keys().iter().any(|k| b.keys().contains(k));
+        self.parts().all(|p| other.parts().any(|o| overlaps(p, o)))
+    }
+
+    /// True when two hotkeys are the same or one contains the other.
+    pub fn conflicts_with(self, other: Self) -> bool {
+        self.contained_in(other) || other.contained_in(self)
+    }
+
     /// Says why this system cannot use it, if it cannot.
     pub fn usable_here(self) -> Result<()> {
         if cfg!(target_os = "macos")
@@ -541,6 +651,21 @@ impl Config {
         write_private(&config_path(), &toml::to_string_pretty(self)?)
     }
 
+    /// Refuses a clean-up hotkey that is the same as or overlaps the main hotkey.
+    pub fn validate_hotkeys(&self) -> Result<()> {
+        if let Some(cleanup) = self.cleanup.hotkey
+            && self.hotkey.conflicts_with(cleanup)
+        {
+            bail!(
+                "hotkey ({}) and cleanup.hotkey ({cleanup}) cannot be the same or contain each \
+                 other. Choose a different key with `{COMMAND} hotkey <keys>` or \
+                 `{COMMAND} config set cleanup.hotkey <keys>`",
+                self.hotkey
+            );
+        }
+        Ok(())
+    }
+
     /// Sets one value by its dotted name, for example `overlay.scale` to `1.5`.
     pub fn set(&mut self, name: &str, value: &str) -> Result<()> {
         let (parent, leaf) = name.rsplit_once('.').unwrap_or(("", name));
@@ -569,8 +694,9 @@ impl Config {
                 Some(v) => table.insert(leaf.to_string(), v),
                 None => table.remove(leaf),
             };
-            match root.try_into() {
+            match root.try_into::<Self>() {
                 Ok(new) => {
+                    new.validate_hotkeys()?;
                     *self = new;
                     return Ok(());
                 }
@@ -586,38 +712,56 @@ impl Config {
 
 /// The API key for an engine: environment first, then the credentials file.
 pub fn api_key(engine: EngineKind) -> Result<String> {
-    let Some(variable) = engine.key_variable() else {
-        bail!("{} needs no API key", engine.name());
-    };
-    if let Ok(key) = std::env::var(variable)
-        && !key.trim().is_empty()
-    {
-        return Ok(key.trim().to_string());
-    }
-    read_credentials()?.remove(engine.name()).with_context(|| {
+    api_key_for(engine.into())
+}
+
+/// The API key for a target (`elevenlabs`, `soniox`, `openai`, `cleanup`).
+pub fn api_key_for(target: KeyTarget) -> Result<String> {
+    optional_key(target)?.with_context(|| {
         format!(
             "no API key for {0}. Run: {COMMAND} key set {0}",
-            engine.name()
+            target.name()
         )
     })
 }
 
+/// Reads an optional API key (environment first, then `credentials.toml`).
+pub fn optional_key(target: KeyTarget) -> Result<Option<String>> {
+    let Some(variable) = target.key_variable() else {
+        bail!("{} needs no API key", target.name());
+    };
+    if let Ok(key) = std::env::var(variable)
+        && !key.trim().is_empty()
+    {
+        return Ok(Some(key.trim().to_string()));
+    }
+    Ok(read_credentials()?.remove(target.name()))
+}
+
 pub fn store_api_key(engine: EngineKind, key: &str) -> Result<()> {
+    store_key(engine.into(), key)
+}
+
+pub fn store_key(target: KeyTarget, key: &str) -> Result<()> {
     let key = key.trim();
-    if engine.key_variable().is_none() {
-        bail!("{} needs no API key", engine.name());
+    if target.key_variable().is_none() {
+        bail!("{} needs no API key", target.name());
     }
     if key.is_empty() || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
         bail!("that does not look like an API key");
     }
     let mut all = read_credentials()?;
-    all.insert(engine.name().to_string(), key.to_string());
+    all.insert(target.name().to_string(), key.to_string());
     write_private(&credentials_path(), &toml::to_string(&all)?)
 }
 
 pub fn remove_api_key(engine: EngineKind) -> Result<bool> {
+    remove_key(engine.into())
+}
+
+pub fn remove_key(target: KeyTarget) -> Result<bool> {
     let mut all = read_credentials()?;
-    let found = all.remove(engine.name()).is_some();
+    let found = all.remove(target.name()).is_some();
     if found {
         write_private(&credentials_path(), &toml::to_string(&all)?)?;
     }
@@ -638,12 +782,13 @@ fn read_credentials() -> Result<BTreeMap<String, String>> {
 
 /// Removes cloud API key variables from external helper commands that never need them.
 pub(crate) fn clear_key_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    for engine in [
-        EngineKind::ElevenLabs,
-        EngineKind::Soniox,
-        EngineKind::OpenAi,
+    for target in [
+        KeyTarget::ElevenLabs,
+        KeyTarget::Soniox,
+        KeyTarget::OpenAi,
+        KeyTarget::Cleanup,
     ] {
-        if let Some(var) = engine.key_variable() {
+        if let Some(var) = target.key_variable() {
             cmd.env_remove(var);
         }
     }
@@ -824,13 +969,60 @@ mod tests {
         let mut cmd = std::process::Command::new("sh");
         cmd.args([
             "-c",
-            "printf '%s|%s|%s' \"$ELEVENLABS_API_KEY\" \"$SONIOX_API_KEY\" \"$OPENAI_API_KEY\"",
+            "printf '%s|%s|%s|%s' \"$ELEVENLABS_API_KEY\" \"$SONIOX_API_KEY\" \
+             \"$OPENAI_API_KEY\" \"$CLEANUP_API_KEY\"",
         ])
         .env("ELEVENLABS_API_KEY", "secret-1")
         .env("SONIOX_API_KEY", "secret-2")
-        .env("OPENAI_API_KEY", "secret-3");
+        .env("OPENAI_API_KEY", "secret-3")
+        .env("CLEANUP_API_KEY", "secret-4");
         clear_key_env(&mut cmd);
         let out = cmd.output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "||");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "|||");
+    }
+
+    #[test]
+    fn hotkey_conflict_detects_same_and_contained_hotkeys() {
+        let conflicts = [
+            ("right_ctrl", "right_ctrl"),
+            ("right_ctrl", "ctrl"),
+            ("right_ctrl", "right_ctrl+shift"),
+            ("ctrl+super", "right_ctrl"),
+            ("ctrl+alt", "right_ctrl+left_alt"),
+            ("ctrl+alt", "right_ctrl+left_alt+space"),
+            ("ctrl+space", "right_ctrl+space"),
+            ("left_ctrl+right_ctrl", "ctrl"),
+        ];
+        for (a, b) in conflicts {
+            let ha: Hotkey = a.parse().unwrap();
+            let hb: Hotkey = b.parse().unwrap();
+            assert!(ha.conflicts_with(hb), "{a} must conflict with {b}");
+            assert!(hb.conflicts_with(ha), "{b} must conflict with {a}");
+        }
+
+        let allowed = [
+            ("right_ctrl", "left_ctrl"),
+            ("right_ctrl", "right_alt"),
+            ("right_ctrl", "f9"),
+            ("ctrl+alt", "ctrl+super"),
+            ("ctrl+shift+a", "ctrl+shift+b"),
+        ];
+        for (a, b) in allowed {
+            let ha: Hotkey = a.parse().unwrap();
+            let hb: Hotkey = b.parse().unwrap();
+            assert!(!ha.conflicts_with(hb), "{a} must not conflict with {b}");
+            assert!(!hb.conflicts_with(ha), "{b} must not conflict with {a}");
+        }
+
+        let mut c = Config::default();
+        c.set("hotkey", "ctrl+super").unwrap();
+        assert!(c.set("cleanup.hotkey", "right_ctrl").is_err());
+        assert_eq!(c.cleanup.hotkey, None);
+        c.set("cleanup.hotkey", "f9").unwrap();
+        assert_eq!(c.cleanup.hotkey.unwrap().to_string(), "f9");
+        assert!(c.set("hotkey", "f9").is_err());
+        assert_eq!(c.hotkey.to_string(), "ctrl+super");
+        c.set("cleanup.hotkey", "none").unwrap();
+        assert_eq!(c.cleanup.hotkey, None);
     }
 }

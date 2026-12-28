@@ -4,12 +4,13 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use dictate_anything::config::{self, COMMAND, Config, EngineKind, Hotkey};
+use dictate_anything::config::{self, COMMAND, Config, EngineKind, Hotkey, KeyTarget};
 use dictate_anything::engine::{self, models};
 use dictate_anything::ipc::{self, Request};
 use dictate_anything::overlay::{Overlay, Status};
 use dictate_anything::platform::{self, Check};
-use dictate_anything::{audio, session};
+use dictate_anything::replace::Replacer;
+use dictate_anything::{audio, cleanup, session};
 
 /// Push-to-talk voice dictation: hold a key, speak, and the text appears at your cursor.
 #[derive(Parser)]
@@ -41,6 +42,22 @@ enum Command {
     Cancel,
     /// Say whether the program is idle or recording.
     Status,
+    /// Copy a recent dictation to the clipboard (1 is the newest, up to 10).
+    Last {
+        /// Which recent dictation to copy (1 to 10).
+        #[arg(default_value_t = 1)]
+        number: usize,
+    },
+    /// Manage word and phrase replacements.
+    Replace {
+        /// Text as heard by the engine.
+        from: Option<String>,
+        /// Text to type instead.
+        to: Option<String>,
+        /// Remove this replacement.
+        #[arg(long, conflicts_with = "to")]
+        remove: bool,
+    },
     /// Turn a 16-bit WAV file into text.
     Transcribe {
         #[arg(required_unless_present = "last")]
@@ -103,10 +120,10 @@ struct Setup {
 enum KeyAction {
     /// Read the key from standard input, so it never shows up in the shell history.
     Set {
-        engine: EngineKind,
+        target: KeyTarget,
     },
     Remove {
-        engine: EngineKind,
+        target: KeyTarget,
     },
 }
 
@@ -265,6 +282,20 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
         Command::Stop => println!("{}", ipc::send(Request::Stop).await?),
         Command::Cancel => println!("{}", ipc::send(Request::Cancel).await?),
         Command::Status => println!("{}", ipc::send(Request::Status).await?),
+        Command::Last { number } => {
+            if !(1..=session::HISTORY_LIMIT).contains(&number) {
+                bail!(
+                    "give a number from 1 to {} (1 is the newest)",
+                    session::HISTORY_LIMIT
+                );
+            }
+            let reply = ipc::send(Request::Last(number)).await?;
+            if let Some(err) = reply.strip_prefix("error: ") {
+                bail!("{err}");
+            }
+            println!("{reply}");
+        }
+        Command::Replace { from, to, remove } => manage_replace(from, to, remove).await?,
         Command::Transcribe {
             file,
             engine,
@@ -280,26 +311,33 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
             if let Some(model) = model {
                 config.set(&format!("{}.model", engine.name()), &model)?;
             }
-            println!(
-                "{}",
-                session::transcribe_recording(engine, &config, samples)
-                    .await?
-                    .trim()
-            );
+            let raw = session::transcribe_recording(engine, &config, samples).await?;
+            let text = Replacer::from_config(&config).replace_all(raw.trim());
+            println!("{}", session::printable(&text).trim());
         }
         Command::Key {
-            action: KeyAction::Set { engine },
+            action: KeyAction::Set { target },
         } => {
-            config::store_api_key(engine, &read_key(engine)?)?;
-            println!(
-                "Stored. {}",
-                engine::verify(engine, &Config::load()?).await?
-            );
+            config::store_key(target, &read_key(target)?)?;
+            let config = Config::load()?;
+            let status = match target {
+                KeyTarget::ElevenLabs => engine::verify(EngineKind::ElevenLabs, &config).await?,
+                KeyTarget::Soniox => engine::verify(EngineKind::Soniox, &config).await?,
+                KeyTarget::OpenAi => engine::verify(EngineKind::OpenAi, &config).await?,
+                KeyTarget::Local => unreachable!("local has no key"),
+                KeyTarget::Cleanup if config.cleanup.url().is_some() => {
+                    cleanup::verify(&config).await?
+                }
+                KeyTarget::Cleanup => {
+                    "Set cleanup.url and cleanup.model to enable clean-up.".into()
+                }
+            };
+            println!("Stored. {status}");
         }
         Command::Key {
-            action: KeyAction::Remove { engine },
+            action: KeyAction::Remove { target },
         } => {
-            let found = config::remove_api_key(engine)?;
+            let found = config::remove_key(target)?;
             println!(
                 "{}",
                 if found {
@@ -317,6 +355,10 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
                 config.set(&name, &value)?;
                 if name == "hotkey" {
                     config.hotkey.usable_here()?;
+                } else if name == "cleanup.hotkey"
+                    && let Some(cleanup) = config.cleanup.hotkey
+                {
+                    cleanup.usable_here()?;
                 }
                 config.save()?;
                 println!("Saved. Restart to apply: {COMMAND} service install");
@@ -352,6 +394,7 @@ async fn setup(options: Setup) -> Result<ExitCode> {
     }
     if let Some(key) = &options.hotkey {
         config.hotkey = parse_hotkey(key)?;
+        config.validate_hotkeys()?;
     }
     if config.engine.key_variable().is_some() && config::api_key(config.engine).is_err() {
         if !std::io::stdin().is_terminal() {
@@ -360,7 +403,7 @@ async fn setup(options: Setup) -> Result<ExitCode> {
                 config.engine.name()
             );
         }
-        config::store_api_key(config.engine, &read_key(config.engine)?)?;
+        config::store_api_key(config.engine, &read_key(config.engine.into())?)?;
     }
     config.save()?;
     if config.engine == EngineKind::Local || config.fallback == Some(EngineKind::Local) {
@@ -460,16 +503,25 @@ fn show_hotkeys(config: &Config) {
     );
 }
 
+/// Restarts the background service if it is currently running. Returns true if restarted.
+async fn restart_if_running(what: &str) -> Result<bool> {
+    if ipc::send(Request::Status).await.is_ok() {
+        platform::install_service()
+            .with_context(|| format!("{what} is saved, but the program could not be restarted"))?;
+        wait_until_running().await;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 async fn choose_hotkey(keys: &str) -> Result<()> {
     let mut config = Config::load()?;
     config.hotkey = parse_hotkey(keys)?;
+    config.validate_hotkeys()?;
     config.save()?;
     let hotkey = config.hotkey;
-    if ipc::send(Request::Status).await.is_ok() {
-        platform::install_service().with_context(|| {
-            format!("{hotkey} is saved, but the program could not be restarted")
-        })?;
-        wait_until_running().await;
+    if restart_if_running(&hotkey.to_string()).await? {
         println!("Saved. Hold {hotkey} and speak; tap it twice for hands-free.");
     } else {
         println!(
@@ -479,11 +531,77 @@ async fn choose_hotkey(keys: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_key(engine: EngineKind) -> Result<String> {
+async fn manage_replace(from: Option<String>, to: Option<String>, remove: bool) -> Result<()> {
+    let mut config = Config::load()?;
+    match (from, to, remove) {
+        (None, None, false) => {
+            if config.replacements.is_empty() {
+                println!(
+                    "No replacements set. Add one with: {COMMAND} replace \"cloud code\" \"Claude Code\""
+                );
+            } else {
+                for (from, to) in &config.replacements {
+                    println!("{from} -> {to}");
+                }
+            }
+            Ok(())
+        }
+        (None, _, true) => {
+            bail!("name the replacement to remove: {COMMAND} replace \"<from>\" --remove")
+        }
+        (Some(from), None, false) => {
+            bail!(
+                "missing replacement text for '{from}'. Use: {COMMAND} replace \"{from}\" \"<to>\" \
+                 or {COMMAND} replace \"{from}\" --remove"
+            )
+        }
+        (Some(from), None, true) => {
+            let trimmed = from.trim();
+            let removed = config.replacements.remove(trimmed).is_some()
+                || config
+                    .replacements
+                    .keys()
+                    .find(|k| k.eq_ignore_ascii_case(trimmed))
+                    .cloned()
+                    .and_then(|k| config.replacements.remove(&k))
+                    .is_some();
+            if !removed {
+                println!("There was no replacement for \"{trimmed}\".");
+                return Ok(());
+            }
+            config.save()?;
+            if restart_if_running("Replacement removal").await? {
+                println!("Removed \"{trimmed}\" and restarted.");
+            } else {
+                println!("Removed \"{trimmed}\".");
+            }
+            Ok(())
+        }
+        (Some(from), Some(to), false) => {
+            let trimmed = from.trim();
+            if trimmed.is_empty() {
+                bail!("the heard text cannot be empty. Use: {COMMAND} replace \"<from>\" \"<to>\"");
+            }
+            config.replacements.insert(trimmed.to_string(), to.clone());
+            config.save()?;
+            if restart_if_running("Replacement").await? {
+                println!("Saved \"{trimmed}\" -> \"{to}\" and restarted.");
+            } else {
+                println!("Saved \"{trimmed}\" -> \"{to}\".");
+            }
+            Ok(())
+        }
+        (None, Some(_), _) | (_, Some(_), true) => {
+            unreachable!("clap rejects <to> without <from> or with --remove")
+        }
+    }
+}
+
+fn read_key(target: KeyTarget) -> Result<String> {
     if std::io::stdin().is_terminal() {
         let prompt = format!(
             "Paste your {} API key and press Enter (it stays hidden): ",
-            engine.name()
+            target.name()
         );
         return Ok(rpassword::prompt_password(prompt)?);
     }
@@ -530,6 +648,9 @@ async fn checks(config: &Config) -> Vec<Check> {
         ),
     });
     all.extend(platform::checks(config));
+    if config.cleanup.any_set() {
+        all.push(cleanup_check(config).await);
+    }
     all.push(match ipc::send(Request::Status).await {
         Ok(state) => Check::ok("running", state),
         Err(_) => Check::failed(
@@ -539,6 +660,56 @@ async fn checks(config: &Config) -> Vec<Check> {
         ),
     });
     all
+}
+
+async fn cleanup_check(config: &Config) -> Check {
+    let missing = config.cleanup.missing();
+    if !missing.is_empty() {
+        let fixes: Vec<String> = missing
+            .iter()
+            .map(|field| format!("{COMMAND} config set {field} <value>"))
+            .collect();
+        return Check::failed(
+            "cleanup",
+            format!("partly configured; missing {}", missing.join(", ")),
+            fixes.join("; "),
+        );
+    }
+    if let Err(e) = config.validate_hotkeys() {
+        return Check::failed(
+            "cleanup",
+            format!("{e:#}"),
+            format!("{COMMAND} config set cleanup.hotkey <keys>"),
+        );
+    }
+    if let Some(hotkey) = config.cleanup.hotkey
+        && let Err(e) = hotkey.usable_here()
+    {
+        return Check::failed(
+            "cleanup",
+            format!("{e:#}"),
+            format!("{COMMAND} config set cleanup.hotkey <keys>"),
+        );
+    }
+    match cleanup::verify(config).await {
+        Ok(detail) => Check::ok(
+            "cleanup",
+            format!(
+                "{} -> {} ({detail})",
+                config.cleanup.hotkey.unwrap(),
+                config.cleanup.model().unwrap_or_default()
+            ),
+        ),
+        Err(e) => {
+            let msg = format!("{e:#}");
+            let fix = if msg.contains("key set cleanup") {
+                format!("{COMMAND} key set cleanup")
+            } else {
+                format!("{COMMAND} config set cleanup.url <url>")
+            };
+            Check::failed("cleanup", msg, fix)
+        }
+    }
 }
 
 fn report(checks: &[Check], json: bool) -> Result<ExitCode> {
@@ -716,5 +887,34 @@ mod tests {
         // SAFETY: PR_GET_DUMPABLE only queries the current process dumpable flag.
         let dumpable = unsafe { prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) };
         assert_eq!(dumpable, 0, "process must not be dumpable");
+    }
+
+    #[tokio::test]
+    async fn cleanup_doctor_check_reports_missing_parts_and_verifies_loopback() {
+        let mut cfg = Config::default();
+        cfg.cleanup.hotkey = Some("f9".parse().unwrap());
+        let check = cleanup_check(&cfg).await;
+        assert!(!check.ok);
+        assert!(check.detail.contains("cleanup.url"), "{}", check.detail);
+        assert!(check.detail.contains("cleanup.model"), "{}", check.detail);
+
+        // Start a mock loopback server answering /v1/models with 200 OK.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok((mut s, _)) = listener.accept().await {
+                let _ = s.read(&mut [0u8; 4096]).await;
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                    )
+                    .await;
+            }
+        });
+        cfg.cleanup.url = Some(url);
+        cfg.cleanup.model = Some("qwen3".into());
+        let check = cleanup_check(&cfg).await;
+        assert!(check.ok, "{check:?}");
     }
 }

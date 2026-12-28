@@ -22,16 +22,45 @@ pub enum Request {
     Cancel,
     Status,
     Quit,
+    /// Copy the n-th newest dictation (1..=10) to the clipboard.
+    Last(usize),
 }
 
-const REQUESTS: [(&str, Request); 6] = [
-    ("start", Request::Start),
-    ("stop", Request::Stop),
-    ("toggle", Request::Toggle),
-    ("cancel", Request::Cancel),
-    ("status", Request::Status),
-    ("quit", Request::Quit),
-];
+fn format_request(request: Request) -> String {
+    match request {
+        Request::Start => "start".into(),
+        Request::Stop => "stop".into(),
+        Request::Toggle => "toggle".into(),
+        Request::Cancel => "cancel".into(),
+        Request::Status => "status".into(),
+        Request::Quit => "quit".into(),
+        Request::Last(n) => format!("last {n}"),
+    }
+}
+
+fn parse_request(line: &str) -> Option<Request> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    match line {
+        "start" => Some(Request::Start),
+        "stop" => Some(Request::Stop),
+        "toggle" => Some(Request::Toggle),
+        "cancel" => Some(Request::Cancel),
+        "status" => Some(Request::Status),
+        "quit" => Some(Request::Quit),
+        "last" => Some(Request::Last(1)),
+        _ => {
+            let rest = line.strip_prefix("last ")?;
+            if rest.is_empty() || rest.starts_with('0') || !rest.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let n: usize = rest.parse().ok()?;
+            (1..=crate::session::HISTORY_LIMIT)
+                .contains(&n)
+                .then_some(Request::Last(n))
+        }
+    }
+}
 
 pub type Call = (Request, oneshot::Sender<String>);
 
@@ -99,10 +128,7 @@ async fn exchange_io(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     request: Request,
 ) -> Result<String> {
-    let name = REQUESTS
-        .iter()
-        .find(|(_, r)| *r == request)
-        .map_or("", |(n, _)| n);
+    let name = format_request(request);
     let mut stream = BufReader::new(stream);
     stream
         .get_mut()
@@ -235,11 +261,10 @@ async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, calls: mpsc::Unboun
     if !matches!(read.await, Ok(Ok(1..))) {
         return;
     }
-    let request = REQUESTS.iter().find(|(name, _)| *name == line.trim());
-    let reply = match request {
-        Some((_, request)) => {
+    let reply = match parse_request(&line) {
+        Some(request) => {
             let (tx, rx) = oneshot::channel();
-            let _ = calls.send((*request, tx));
+            let _ = calls.send((request, tx));
             rx.await.unwrap_or_else(|_| "stopping".into())
         }
         None => "unknown request".into(),
@@ -314,5 +339,18 @@ mod tests {
         });
         let reply = send_at(&path, Request::Status).await.unwrap();
         assert_eq!(reply.len(), MAX_REPLY as usize);
+    }
+
+    #[test]
+    fn last_request_parsing_is_strict() {
+        assert_eq!(parse_request("last"), Some(Request::Last(1)));
+        assert_eq!(parse_request("last 1\n"), Some(Request::Last(1)));
+        assert_eq!(parse_request("last 10"), Some(Request::Last(10)));
+        for bad in [
+            "last 0", "last 01", "last 11", "last -1", "last +1", "last  1", "last 1 2",
+            "last abc", "last ",
+        ] {
+            assert_eq!(parse_request(bad), None, "{bad} must be rejected");
+        }
     }
 }

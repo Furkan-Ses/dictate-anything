@@ -43,6 +43,15 @@ X11 needs a compositor such as picom for transparency. Or switch the indicator o
 - Local: `dictate models download`.
 - Set a fallback: `dictate config set fallback local`.
 
+## The clean-up key typed the raw text
+
+Nothing is lost when clean-up fails: the program types the raw text (after replacements) and shows a one-line notification with the reason. Common causes:
+
+- The server could not be reached or did not finish within 8 seconds.
+- The API key was missing or refused: run `dictate key set cleanup`.
+- The model returned empty text, translated the text, answered a question, or added extra text; the guard rejects answers that are much longer or change too many words.
+- Run `dictate doctor` to check `cleanup.hotkey`, `cleanup.url`, `cleanup.model` and the key.
+
 ## Wrong language or spelling
 
 See [languages.md](languages.md).

@@ -98,6 +98,13 @@ impl Typist {
             "cannot reach the clipboard; start this from your desktop session (DISPLAY is needed)",
         )?;
         let mut modifiers = codes(config.hotkey);
+        if let Some(cleanup) = config.cleanup.hotkey {
+            for code in codes(cleanup) {
+                if !modifiers.contains(&code) {
+                    modifiers.push(code);
+                }
+            }
+        }
         modifiers.retain(|k| BLOCKING.contains(k));
         Ok(Self {
             clipboard,

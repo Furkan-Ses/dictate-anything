@@ -105,13 +105,14 @@ fuzz_target!(|mode: Mode| {
                 if reply_bytes.len() > 16 * 1024 {
                     return;
                 }
-                let request = match req % 6 {
+                let request = match req % 7 {
                     0 => Request::Start,
                     1 => Request::Stop,
                     2 => Request::Toggle,
                     3 => Request::Cancel,
                     4 => Request::Status,
-                    _ => Request::Quit,
+                    5 => Request::Quit,
+                    _ => Request::Last(usize::from(req % 10) + 1),
                 };
                 let mut stream = MemStream::new(&reply_bytes);
                 if let Ok(reply) = fuzz_exchange_io(&mut stream, request).await {

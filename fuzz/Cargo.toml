@@ -82,3 +82,10 @@ path = "fuzz_targets/chord_and_gesture.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "replacer"
+path = "fuzz_targets/replacer.rs"
+test = false
+doc = false
+bench = false

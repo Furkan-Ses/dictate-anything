@@ -473,27 +473,31 @@ fn ask_for_microphone() {
 
 /// Run by the installed app: only it can say what it is allowed to do.
 fn report_state() {
-    let spawned = std::thread::Builder::new()
-        .name("permissions".into())
-        .spawn(|| {
-            if permissions().microphone == 0 {
-                ask_for_microphone();
-            }
-            let path = data_dir().join(STATE_FILE);
-            let _ = crate::config::create_private_dir(&data_dir());
-            loop {
-                // Rewritten even when unchanged, so an old file shows the app is gone.
-                if let Ok(json) = serde_json::to_string(&autoreleasepool(|_| permissions()))
-                    && let Err(e) = crate::config::write_private_bytes(&path, json.as_bytes())
-                {
-                    tracing::warn!("cannot write {}: {e}", path.display());
+    // Watching a second hotkey calls `watch_keys` again; keep only one reporter thread.
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("permissions".into())
+            .spawn(|| {
+                if permissions().microphone == 0 {
+                    ask_for_microphone();
                 }
-                std::thread::sleep(Duration::from_secs(2));
-            }
-        });
-    if let Err(e) = spawned {
-        tracing::warn!("cannot report permissions: {e}");
-    }
+                let path = data_dir().join(STATE_FILE);
+                let _ = crate::config::create_private_dir(&data_dir());
+                loop {
+                    // Rewritten even when unchanged, so an old file shows the app is gone.
+                    if let Ok(json) = serde_json::to_string(&autoreleasepool(|_| permissions()))
+                        && let Err(e) = crate::config::write_private_bytes(&path, json.as_bytes())
+                    {
+                        tracing::warn!("cannot write {}: {e}", path.display());
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("cannot report permissions: {e}");
+        }
+    });
 }
 
 /// The installed app's permissions, if it wrote them recently.

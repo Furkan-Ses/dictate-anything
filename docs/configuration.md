@@ -12,8 +12,12 @@ Settings live in `config.toml`; `dictate config path` prints where. Change them 
 | `vocabulary` | empty | Names and terms to spell your way, comma separated |
 | `hotkey` | `right_ctrl`, macOS `right_alt` | Key or combination to hold, see [Hotkey](#hotkey) |
 | `live` | `true` | Type while you speak; `false` types everything at the end |
-| `remove_fillers` | `true` | Leave out filler words where the engine can |
+| `remove_fillers` | `true` | Leave out filler words for languages listed in `languages` |
 | `microphone` | unset | Microphone name as shown by `dictate doctor`; unset is the system default |
+| `replacements` | empty | Heard text to wanted text table; manage with `dictate replace` |
+| `cleanup.hotkey` | unset | Second key or combination that cleans up text before typing; unset turns it off |
+| `cleanup.url` | unset | OpenAI-compatible chat server up to `/v1` (`https://`, or `http://` on `localhost`) |
+| `cleanup.model` | unset | Model name on the clean-up server |
 | `overlay.enabled` | `true` | Show the recording indicator |
 | `overlay.scale` | `1.0` | Indicator size on top of the screen's scaling |
 | `overlay.reduced_motion` | unset | Calmer animation; unset follows the system |
@@ -24,7 +28,9 @@ Settings live in `config.toml`; `dictate config path` prints where. Change them 
 | `local.model` | `auto` | A name from `dictate models list`, or `auto` to choose by `languages` |
 | `local.threads` | `0` | Processor threads; `0` chooses by core count |
 
-`none` or an empty value clears `fallback`, `microphone` and `overlay.reduced_motion`.
+`none` or an empty value clears `fallback`, `microphone`, `overlay.reduced_motion`, `cleanup.hotkey`, `cleanup.url` and `cleanup.model`.
+
+Clean-up needs all three `cleanup.*` settings and, for non-localhost servers, a key stored with `dictate key set cleanup` (or `CLEANUP_API_KEY`). `cleanup.hotkey` must differ from `hotkey` and cannot contain it or be contained in it.
 
 ## Hotkey
 
@@ -57,9 +63,11 @@ One to four keys joined by `+`, in any order: `right_ctrl`, `f9`, `ctrl+super`, 
 | `dictate toggle` | Start or finish a hands-free dictation |
 | `dictate start`, `dictate stop`, `dictate cancel` | Start, finish, discard |
 | `dictate status` | Idle or recording |
+| `dictate last [n]` | Copy the newest (or `n`-th newest, up to 10) dictation to the clipboard |
+| `dictate replace [from] [to] [--remove]` | List, add or remove text replacements |
 | `dictate transcribe <file> [--engine E] [--model M]` | Turn a 16-bit WAV file into text |
 | `dictate transcribe --last [--engine E] [--model M]` | Retry the last dictation that failed |
-| `dictate key set E`, `dictate key remove E` | Store or delete an API key |
+| `dictate key set E`, `dictate key remove E` | Store or delete an API key (`elevenlabs`, `soniox`, `openai`, `cleanup`) |
 | `dictate config show`, `dictate config set N V`, `dictate config path` | Settings |
 | `dictate models list [--json]` | Offline models |
 | `dictate models download [name]`, `dictate models remove <name>` | Manage them |

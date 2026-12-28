@@ -6,7 +6,7 @@ pub mod local;
 pub mod models;
 pub mod openai;
 pub mod soniox;
-mod wire;
+pub(crate) mod wire;
 
 use anyhow::Result;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -88,6 +88,6 @@ fn joined(so_far: &str, next: &str) -> String {
     }
 }
 
-fn is_unspaced(c: char) -> bool {
+pub(crate) fn is_unspaced(c: char) -> bool {
     matches!(c, '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}')
 }

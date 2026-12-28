@@ -335,10 +335,14 @@ impl Typist {
             VK_LWIN,
             VK_RWIN,
         ];
-        for key in config.hotkey.keys() {
+        for key in config
+            .hotkey
+            .keys()
+            .chain(config.cleanup.hotkey.into_iter().flat_map(Hotkey::keys))
+        {
             match key {
-                Key::LeftShift => modifiers.push(VK_LSHIFT),
-                Key::RightShift => modifiers.push(VK_RSHIFT),
+                Key::LeftShift if !modifiers.contains(&VK_LSHIFT) => modifiers.push(VK_LSHIFT),
+                Key::RightShift if !modifiers.contains(&VK_RSHIFT) => modifiers.push(VK_RSHIFT),
                 _ => {}
             }
         }

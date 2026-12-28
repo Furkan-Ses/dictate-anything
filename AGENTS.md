@@ -99,6 +99,10 @@ The `engine` check does not prove that a cloud key is accepted. Finish by asking
 
 In that final message also offer, without asking a question, that they can hold a different key or combination: `dictate hotkey` lists suggestions and `dictate hotkey <keys>` changes it.
 
+### Optional features
+
+To add or manage word replacements, run `dictate replace "cloud code" "Claude Code"`, `dictate replace "cloud code" --remove`, or `dictate replace` to list them. To copy one of the last 10 dictations kept in memory, run `dictate last` or `dictate last 3`. To enable clean-up on a second key, run `dictate config set cleanup.hotkey <keys>`, `dictate config set cleanup.url <url>`, and `dictate config set cleanup.model <model>`, have the user run `dictate key set cleanup` in their own terminal if the server is not on localhost, then run `dictate service install` and `dictate doctor --json`.
+
 ### Uninstall
 
 ```sh
@@ -120,6 +124,7 @@ Rust, edition 2024, minimum version in `Cargo.toml`. One binary, `dictate`, and 
 | `src/session.rs` | The running program: key presses in, typed text out |
 | `src/gesture.rs` | Hold, double tap, Esc |
 | `src/audio.rs`, `src/words.rs`, `src/ipc.rs` | Microphone and WAV, which words are safe to type, control socket |
+| `src/replace.rs`, `src/cleanup.rs` | Streaming replacements and fillers, clean-up client and guard |
 | `src/engine/` | One file per engine, `models.rs` for offline models |
 | `src/platform/` | One file per system, same functions in each |
 | `src/overlay/` | The recording indicator |

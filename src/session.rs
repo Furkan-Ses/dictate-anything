@@ -1,5 +1,6 @@
 //! The running program: key presses in, typed text out.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,14 +10,18 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::audio::{self, Recorder};
+use crate::cleanup;
 use crate::config::{APP, COMMAND, Config, EngineKind, data_dir};
 use crate::engine::{self, SAMPLE_RATE, Update};
 use crate::gesture::{Command, Gesture};
 use crate::ipc::{self, Request};
 use crate::overlay::{Overlay, Status};
-use crate::platform::{self, Typist};
+use crate::platform::{self, KeyEdge, Typist};
+use crate::replace::Replacer;
 use crate::words::Words;
 
+/// Number of recent dictated texts kept in memory only for `dictate last`.
+pub const HISTORY_LIMIT: usize = 10;
 /// A forgotten hands-free recording ends by itself.
 const LONGEST: Duration = Duration::from_secs(30 * 60);
 /// How long a held key may delay text after the recording has ended.
@@ -24,6 +29,11 @@ const KEY_PATIENCE: Duration = Duration::from_secs(2);
 
 /// Runs until asked to quit. Blocks the calling thread, which must be the main one.
 pub fn run(config: Config) -> Result<()> {
+    config.hotkey.usable_here()?;
+    if let Some(cleanup) = config.cleanup.hotkey {
+        cleanup.usable_here()?;
+    }
+    config.validate_hotkeys()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -48,6 +58,56 @@ pub fn run(config: Config) -> Result<()> {
         overlay.run(config.overlay.enabled, config.overlay.scale, reduced);
     }
     runtime.block_on(main_loop)?
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Direct,
+    Cleanup,
+}
+
+/// Coordinates the main hotkey and the optional clean-up hotkey so only one gesture is active at
+/// a time; edges of the other key are ignored while one is in use.
+#[derive(Debug, Default)]
+struct Arbiter {
+    gesture: Gesture,
+    owner: Option<Mode>,
+}
+
+impl Arbiter {
+    fn on_key(&mut self, from: Mode, edge: KeyEdge, now: Instant) -> Option<(Mode, Command)> {
+        if let Some(owner) = self.owner {
+            if owner != from {
+                return None;
+            }
+            return self.gesture.on_key(edge, now).map(|c| (owner, c));
+        }
+        let cmd = self.gesture.on_key(edge, now);
+        if cmd.is_some() || !self.gesture.is_idle() {
+            self.owner = Some(from);
+        }
+        cmd.map(|c| (from, c))
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.gesture.deadline()
+    }
+
+    fn on_time(&mut self, now: Instant) -> Option<(Mode, Command)> {
+        let owner = self.owner?;
+        self.gesture.on_time(now).map(|c| (owner, c))
+    }
+
+    fn sync(&mut self, recording: bool, mode: Mode) {
+        self.gesture.sync(recording);
+        self.owner = recording.then_some(mode);
+    }
+
+    fn release_if_idle(&mut self, has_active: bool) {
+        if self.gesture.is_idle() && !has_active {
+            self.owner = None;
+        }
+    }
 }
 
 async fn listen(
@@ -78,6 +138,28 @@ async fn listen(
         );
     }
     let _keep_open = keys_tx;
+
+    let (cleanup_keys_tx, mut cleanup_keys) = mpsc::unbounded_channel();
+    if config.cleanup.is_enabled()
+        && let Some(cleanup_key) = config.cleanup.hotkey
+    {
+        if let Err(e) = platform::watch_keys(cleanup_key, cleanup_keys_tx.clone()) {
+            tracing::error!("cannot watch the clean-up key {cleanup_key}: {e:#}");
+            platform::notify(
+                APP,
+                &format!("Cannot watch the clean-up key {cleanup_key}. Run: {COMMAND} doctor"),
+            );
+        } else {
+            tracing::info!("clean-up key ready: {cleanup_key}");
+        }
+    } else if config.cleanup.any_set() {
+        tracing::warn!(
+            "clean-up is only partly configured (missing: {}); run `{COMMAND} doctor`",
+            config.cleanup.missing().join(", ")
+        );
+    }
+    let _keep_cleanup_open = cleanup_keys_tx;
+
     #[cfg(feature = "local")]
     if config.engine == EngineKind::Local || config.fallback == Some(EngineKind::Local) {
         let config = config.clone();
@@ -89,80 +171,92 @@ async fn listen(
     }
     let _ = ready.send(());
 
-    let mut gesture = Gesture::default();
+    let mut arbiter = Arbiter::default();
     let mut active: Option<Dictation> = None;
     let latest = Arc::new(Mutex::new(0u64));
+    let history = Arc::new(Mutex::new(VecDeque::with_capacity(HISTORY_LIMIT)));
     let studio = Studio {
         config,
         overlay,
         typist,
         latest,
+        history,
     };
     loop {
         let too_long = active.as_ref().map(|d| d.started + LONGEST);
-        let wake = [gesture.deadline(), too_long].into_iter().flatten().min();
+        let wake = [arbiter.deadline(), too_long].into_iter().flatten().min();
         let sleep =
             tokio::time::sleep_until(wake.unwrap_or_else(|| Instant::now() + LONGEST).into());
-        let command = tokio::select! {
-            Some(key) = keys.recv() => gesture.on_key(key, Instant::now()),
+        let event = tokio::select! {
+            Some(key) = keys.recv() => arbiter.on_key(Mode::Direct, key, Instant::now()),
+            Some(key) = cleanup_keys.recv() => arbiter.on_key(Mode::Cleanup, key, Instant::now()),
             Some((request, reply)) = calls.recv() => {
-                let recording = active.as_ref().is_some_and(Dictation::confirmed);
-                let command = match (request, recording) {
-                    (Request::Start | Request::Toggle, false) => {
-                        if active.is_none() {
-                            active = Some(studio.prepare());
+                if let Request::Last(n) = request {
+                    studio.copy_last(n, reply);
+                    None
+                } else {
+                    let recording = active.as_ref().is_some_and(Dictation::confirmed);
+                    let command = match (request, recording) {
+                        (Request::Start | Request::Toggle, false) => {
+                            if active.is_none() {
+                                active = Some(studio.prepare(Mode::Direct));
+                            }
+                            arbiter.sync(true, Mode::Direct);
+                            Some((Mode::Direct, Command::Lock))
                         }
-                        gesture.sync(true);
-                        Some(Command::Lock)
-                    }
-                    (Request::Stop | Request::Toggle, true) => {
-                        gesture.sync(false);
-                        Some(Command::Commit)
-                    }
-                    (Request::Cancel, true) => {
-                        gesture.sync(false);
-                        Some(Command::Discard)
-                    }
-                    (Request::Quit, _) => {
-                        let _ = reply.send("stopping".into());
-                        return Ok(());
-                    }
-                    _ => None,
-                };
-                let now_recording = match command {
-                    Some(c) => c == Command::Lock,
-                    None => recording,
-                };
-                let _ = reply.send(if now_recording { "recording" } else { "idle" }.into());
-                command
+                        (Request::Stop | Request::Toggle, true) => {
+                            let mode = active.as_ref().map_or(Mode::Direct, |d| d.mode);
+                            arbiter.sync(false, mode);
+                            Some((mode, Command::Commit))
+                        }
+                        (Request::Cancel, true) => {
+                            let mode = active.as_ref().map_or(Mode::Direct, |d| d.mode);
+                            arbiter.sync(false, mode);
+                            Some((mode, Command::Discard))
+                        }
+                        (Request::Quit, _) => {
+                            let _ = reply.send("stopping".into());
+                            return Ok(());
+                        }
+                        _ => None,
+                    };
+                    let now_recording = match command {
+                        Some((_, c)) => c == Command::Lock,
+                        None => recording,
+                    };
+                    let _ = reply.send(if now_recording { "recording" } else { "idle" }.into());
+                    command
+                }
             }
             () = sleep => {
                 if too_long.is_some_and(|t| t <= Instant::now()) {
-                    gesture.sync(false);
-                    Some(Command::Commit)
+                    let mode = active.as_ref().map_or(Mode::Direct, |d| d.mode);
+                    arbiter.sync(false, mode);
+                    Some((mode, Command::Commit))
                 } else {
-                    gesture.on_time(Instant::now())
+                    arbiter.on_time(Instant::now())
                 }
             }
         };
-        match command {
-            Some(Command::Prepare) => active = Some(studio.prepare()),
-            Some(Command::Hold) => studio.confirm(&mut active, Status::Listening),
-            Some(Command::Lock) => studio.confirm(&mut active, Status::HandsFree),
-            Some(Command::Commit) => {
+        match event {
+            Some((mode, Command::Prepare)) => active = Some(studio.prepare(mode)),
+            Some((_, Command::Hold)) => studio.confirm(&mut active, Status::Listening),
+            Some((_, Command::Lock)) => studio.confirm(&mut active, Status::HandsFree),
+            Some((_, Command::Commit)) => {
                 // A press just long enough to count, before the timer had confirmed it.
                 studio.confirm(&mut active, Status::Listening);
                 if let Some(d) = active.take() {
                     studio.finish(d);
                 }
             }
-            Some(Command::Discard) => {
+            Some((_, Command::Discard)) => {
                 if let Some(d) = active.take() {
                     studio.discard(d);
                 }
             }
             None => {}
         }
+        arbiter.release_if_idle(active.is_some());
     }
 }
 
@@ -173,11 +267,14 @@ struct Studio {
     /// Number of the newest dictation: an older one that is still being finished must not change
     /// the indicator any more.
     latest: Arc<Mutex<u64>>,
+    /// Last `HISTORY_LIMIT` finished texts, in memory only.
+    history: Arc<Mutex<VecDeque<String>>>,
 }
 
 /// One dictation from key press to typed text.
 struct Dictation {
     number: u64,
+    mode: Mode,
     started: Instant,
     recorder: JoinHandle<Result<Recorder>>,
     /// Keeps every sample, so another engine can take over.
@@ -201,7 +298,7 @@ impl Dictation {
 
 impl Studio {
     /// Starts the microphone. Nothing is shown and nothing leaves the computer yet.
-    fn prepare(&self) -> Dictation {
+    fn prepare(&self, mode: Mode) -> Dictation {
         let (mic, mut samples) = mpsc::unbounded_channel::<Vec<i16>>();
         let (to_engine, engine_audio) = mpsc::unbounded_channel();
         let recording = tokio::spawn(async move {
@@ -220,6 +317,7 @@ impl Studio {
         *latest += 1;
         Dictation {
             number: *latest,
+            mode,
             started: Instant::now(),
             recorder,
             recording,
@@ -244,11 +342,19 @@ impl Studio {
         });
         let typist = self.typist.clone();
         let flag = cancelled.clone();
-        let live = self.config.live;
+        let live = d.mode == Mode::Direct && self.config.live;
+        let replacer = (d.mode == Mode::Direct).then(|| Replacer::from_config(&self.config));
         let (typed_tx, typed) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
             let mut typist = typist.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = typed_tx.send(type_text(&mut *typist, updates, full_text_rx, &flag, live));
+            let _ = typed_tx.send(type_text(
+                &mut *typist,
+                updates,
+                full_text_rx,
+                &flag,
+                live,
+                replacer,
+            ));
             // Putting the clipboard back takes a moment; nobody has to wait for it.
             typist.finish();
         });
@@ -274,21 +380,64 @@ impl Studio {
         let config = self.config.clone();
         let overlay = self.overlay.clone();
         let latest = self.latest.clone();
+        let history = self.history.clone();
         tokio::spawn(async move {
-            let status = match finish(&config, d.recorder, d.recording, d.work).await {
-                Ok(true) => Status::Done,
-                Ok(false) => Status::Hidden,
-                Err(e) => {
-                    tracing::error!("{e:#}");
-                    platform::notify(APP, &format!("{e:#}"));
-                    Status::Failed
-                }
-            };
+            let status =
+                match finish(&config, d.mode, d.recorder, d.recording, d.work, &history).await {
+                    Ok(true) => Status::Done,
+                    Ok(false) => Status::Hidden,
+                    Err(e) => {
+                        tracing::error!("{e:#}");
+                        platform::notify(APP, &format!("{e:#}"));
+                        Status::Failed
+                    }
+                };
             if *latest.lock().unwrap_or_else(|e| e.into_inner()) == d.number {
                 overlay.set(status);
             }
         });
     }
+
+    /// Copies the `n`-th newest dictation onto the clipboard on a blocking thread so the main
+    /// event loop never stalls.
+    fn copy_last(&self, n: usize, reply: oneshot::Sender<String>) {
+        let lookup = {
+            let history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+            (history.get(n.saturating_sub(1)).cloned(), history.len())
+        };
+        match lookup {
+            (Some(text), _) => {
+                let typist = self.typist.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut typist = typist.lock().unwrap_or_else(|e| e.into_inner());
+                    let msg = match typist.copy(&text) {
+                        Ok(()) if n == 1 => "Copied the last dictation to the clipboard.".into(),
+                        Ok(()) => format!("Copied dictation #{n} to the clipboard."),
+                        Err(e) => format!("error: {e:#}"),
+                    };
+                    let _ = reply.send(msg);
+                });
+            }
+            (None, 0) => {
+                let _ = reply.send("No dictations in memory yet.".into());
+            }
+            (None, 1) => {
+                let _ = reply.send("Only 1 dictation is in memory.".into());
+            }
+            (None, count) => {
+                let _ = reply.send(format!("Only {count} dictations are in memory."));
+            }
+        }
+    }
+}
+
+fn record_history(history: &Mutex<VecDeque<String>>, text: Option<String>) {
+    let Some(text) = text.filter(|t| !t.is_empty()) else {
+        return;
+    };
+    let mut history = history.lock().unwrap_or_else(|e| e.into_inner());
+    history.push_front(text);
+    history.truncate(HISTORY_LIMIT);
 }
 
 async fn stop(recorder: JoinHandle<Result<Recorder>>) -> Result<()> {
@@ -298,12 +447,56 @@ async fn stop(recorder: JoinHandle<Result<Recorder>>) -> Result<()> {
     Ok(())
 }
 
+/// Applies clean-up and replacements to a finished transcript; on any failure returns the raw
+/// text (after replacements) and a one-line explanation for a notification.
+async fn finalize_cleanup<F, Fut>(
+    config: &Config,
+    raw_text: &str,
+    cleaner: F,
+) -> (String, Option<String>)
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<String>>,
+{
+    let raw_one_line = printable(&raw_text.replace(['\r', '\n'], " "))
+        .trim()
+        .to_string();
+    let replacer = Replacer::from_config(config);
+    let raw_replaced = printable(&replacer.replace_all(&raw_one_line))
+        .trim()
+        .to_string();
+    if raw_one_line.is_empty() || raw_replaced.is_empty() {
+        return (String::new(), None);
+    }
+    match cleaner(raw_one_line).await {
+        Ok(cleaned) => {
+            let final_text = printable(&replacer.replace_all(&cleaned))
+                .trim()
+                .to_string();
+            if final_text.is_empty() {
+                (
+                    raw_replaced,
+                    Some("Clean-up returned empty text; typed raw text".into()),
+                )
+            } else {
+                (final_text, None)
+            }
+        }
+        Err(e) => (
+            raw_replaced,
+            Some(format!("Clean-up skipped ({e:#}); typed raw text")),
+        ),
+    }
+}
+
 /// Returns whether any text came out.
 async fn finish(
     config: &Config,
+    mode: Mode,
     recorder: JoinHandle<Result<Recorder>>,
     recording: JoinHandle<Vec<i16>>,
     work: Option<Work>,
+    history: &Mutex<VecDeque<String>>,
 ) -> Result<bool> {
     let released = Instant::now();
     let Some(mut work) = work else {
@@ -334,10 +527,24 @@ async fn finish(
     }
 
     let (text, error) = match result {
+        Ok(raw) if mode == Mode::Cleanup => {
+            let (final_text, notice) =
+                finalize_cleanup(
+                    config,
+                    &raw,
+                    |t| async move { cleanup::clean(config, &t).await },
+                )
+                .await;
+            if let Some(notice) = notice {
+                tracing::warn!("{notice}");
+                platform::notify(APP, &notice);
+            }
+            (Some(final_text), None)
+        }
         Ok(text) => (Some(text), None),
         Err(e) => (None, Some(e)),
     };
-    let _ = work.full_text.send(text.clone());
+    let _ = work.full_text.send(text);
     let typed = work.typed.await.context("typing stopped unexpectedly")?;
     if let Some(e) = error {
         let kept = keep_failed(&samples).map_or_else(
@@ -346,14 +553,17 @@ async fn finish(
         );
         return Err(e.context(kept));
     }
+    let word_count = typed
+        .final_text
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .count();
+    record_history(history, typed.final_text);
     tracing::info!(
         seconds = length.as_secs_f32(),
         wait_ms = released.elapsed().as_millis() as u64,
-        words = text
-            .as_deref()
-            .unwrap_or_default()
-            .split_whitespace()
-            .count(),
+        words = word_count,
         "done"
     );
     match typed.problem {
@@ -404,6 +614,8 @@ fn keep_failed_at(path: &std::path::Path, samples: &[i16]) -> Result<()> {
 struct Typed {
     any: bool,
     problem: Option<String>,
+    /// Final sanitized text (after replacements and clean-up) for in-memory history.
+    final_text: Option<String>,
 }
 
 /// What `type_text` needs from the system; tests use a fake one.
@@ -501,7 +713,14 @@ pub fn fuzz_type_text(
         typed: Vec::new(),
         clipboard: String::new(),
     };
-    let res = type_text(&mut kb, rx, full_rx, &AtomicBool::new(cancelled), live);
+    let res = type_text(
+        &mut kb,
+        rx,
+        full_rx,
+        &AtomicBool::new(cancelled),
+        live,
+        None,
+    );
     (kb.typed, kb.clipboard, res.any, res.problem)
 }
 
@@ -512,11 +731,13 @@ fn type_text(
     full_text: oneshot::Receiver<Option<String>>,
     cancelled: &AtomicBool,
     live: bool,
+    mut replacer: Option<Replacer>,
 ) -> Typed {
     let mut out = Typed::default();
     let mut words = Words::default();
     let mut waiting = String::new();
     let mut app: Option<String> = keyboard.focused_app();
+    let replacer_whole = replacer.clone();
 
     let mut put = |keyboard: &mut dyn FnMut(&str) -> Result<()>,
                    focused: Option<String>,
@@ -550,7 +771,14 @@ fn type_text(
                 return out;
             }
             match updates.try_recv() {
-                Ok(update) => waiting.push_str(&words.update(&update, Instant::now())),
+                Ok(update) => {
+                    let chunk = words.update(&update, Instant::now());
+                    let ready = match &mut replacer {
+                        Some(r) => r.push(&chunk),
+                        None => chunk,
+                    };
+                    waiting.push_str(&ready);
+                }
                 Err(mpsc::error::TryRecvError::Disconnected) => break,
                 Err(mpsc::error::TryRecvError::Empty) => {
                     if !waiting.is_empty() && keyboard.ready() {
@@ -574,8 +802,25 @@ fn type_text(
     if cancelled.load(Ordering::Acquire) {
         return out;
     }
+    let clean_full = full.as_deref().map(|f| {
+        let one_line = f.replace(['\r', '\n'], " ");
+        let replaced = match &replacer_whole {
+            Some(r) => r.replace_all(one_line.trim()),
+            None => one_line.trim().to_string(),
+        };
+        printable(&replaced).trim().to_string()
+    });
+    out.final_text = clean_full.clone().filter(|s| !s.is_empty());
+
     if let Some(full) = &full {
-        waiting.push_str(&words.rest(full));
+        let tail = words.rest(full);
+        match &mut replacer {
+            Some(r) => {
+                waiting.push_str(&r.push(&tail));
+                waiting.push_str(&r.finish());
+            }
+            None => waiting.push_str(&tail),
+        }
     }
     let deadline = Instant::now() + KEY_PATIENCE;
     while !waiting.is_empty()
@@ -593,17 +838,14 @@ fn type_text(
         &mut out,
     );
 
-    if let (Some(problem), Some(full)) = (&mut out.problem, &full)
+    if let (Some(problem), Some(clean)) = (&mut out.problem, &clean_full)
         && !cancelled.load(Ordering::Acquire)
+        && !clean.is_empty()
     {
-        let clean = printable(full);
-        let clean = clean.trim();
-        if !clean.is_empty() {
-            problem.push_str(match keyboard.copy(clean) {
-                Ok(()) => "; the whole text is on your clipboard",
-                Err(_) => "; the text could not be typed",
-            });
-        }
+        problem.push_str(match keyboard.copy(clean) {
+            Ok(()) => "; the whole text is on your clipboard",
+            Err(_) => "; the text could not be typed",
+        });
     }
     out
 }
@@ -664,7 +906,7 @@ mod tests {
             drop(tx);
             let _ = full_tx.send(full);
         });
-        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(cancel), live);
+        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(cancel), live, None);
         sender.join().unwrap();
         (fake, typed)
     }
@@ -712,7 +954,7 @@ mod tests {
         let (full_tx, full_rx) = oneshot::channel();
         drop(tx);
         full_tx.send(Some("\u{202e}\u{e0041}".into())).unwrap();
-        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(false), false);
+        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(false), false, None);
         assert!(fake.typed.is_empty() && !typed.any);
     }
 
@@ -812,7 +1054,7 @@ mod tests {
             drop(tx);
             let (full_tx, full_rx) = oneshot::channel();
             full_tx.send(Some("sudo rm -rf /".into())).unwrap();
-            let typed = type_text(&mut kb, rx, full_rx, &AtomicBool::new(false), live);
+            let typed = type_text(&mut kb, rx, full_rx, &AtomicBool::new(false), live, None);
             assert!(kb.typed.is_empty(), "live={live} typed into new app!");
             assert_eq!(kb.clipboard, "sudo rm -rf /");
             assert!(typed.problem.unwrap().contains("another app"));
@@ -837,7 +1079,7 @@ mod tests {
         }
         let (_full_tx, full_rx) = oneshot::channel();
         let started = Instant::now();
-        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(true), true);
+        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(true), true, None);
         assert!(started.elapsed() < Duration::from_millis(500));
         assert!(fake.typed.is_empty() && fake.clipboard.is_empty() && !typed.any);
     }
@@ -879,5 +1121,168 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("no answer"), "{err}");
+    }
+
+    #[test]
+    fn replacer_agrees_across_live_final_and_clipboard_fallback() {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("cloud code".into(), "Claude Code".into());
+        let replacer = Replacer::new(&map, true, &["en".into()]);
+
+        let mut fake = Fake {
+            app: "editor",
+            ready: true,
+            typed: Vec::new(),
+            clipboard: String::new(),
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (full_tx, full_rx) = oneshot::channel();
+        tx.send(Update {
+            confirmed: "Um, cloud ".into(),
+            ..Update::default()
+        })
+        .unwrap();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            tx.send(Update {
+                confirmed: "code works.".into(),
+                utterance_done: true,
+                ..Update::default()
+            })
+            .unwrap();
+            drop(tx);
+            let _ = full_tx.send(Some("Um, cloud code works.".into()));
+        });
+        let typed = type_text(
+            &mut fake,
+            rx,
+            full_rx,
+            &AtomicBool::new(false),
+            true,
+            Some(replacer.clone()),
+        );
+        sender.join().unwrap();
+        assert_eq!(fake.typed.concat(), "Claude Code works.");
+        assert_eq!(typed.final_text.as_deref(), Some("Claude Code works."));
+
+        // Clipboard fallback receives the exact same replaced text.
+        let mut moved = Fake {
+            app: "moves",
+            ready: true,
+            typed: Vec::new(),
+            clipboard: String::new(),
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (full_tx, full_rx) = oneshot::channel();
+        tx.send(Update {
+            confirmed: "Hello big ".into(),
+            ..Update::default()
+        })
+        .unwrap();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(tx);
+            let _ = full_tx.send(Some("Hello big, um, cloud code.".into()));
+        });
+        let typed = type_text(
+            &mut moved,
+            rx,
+            full_rx,
+            &AtomicBool::new(false),
+            true,
+            Some(replacer),
+        );
+        sender.join().unwrap();
+        assert_eq!(moved.clipboard, "Hello big, Claude Code.");
+        assert_eq!(typed.final_text.as_deref(), Some("Hello big, Claude Code."));
+    }
+
+    #[test]
+    fn history_keeps_last_ten_newest_first() {
+        let history = Mutex::new(VecDeque::new());
+        for i in 1..=12 {
+            record_history(&history, Some(format!("text {i}")));
+        }
+        record_history(&history, Some(String::new()));
+        record_history(&history, None);
+        let items: Vec<String> = history.lock().unwrap().iter().cloned().collect();
+        assert_eq!(items.len(), HISTORY_LIMIT);
+        assert_eq!(items[0], "text 12");
+        assert_eq!(items[2], "text 10");
+        assert_eq!(items[9], "text 3");
+    }
+
+    #[test]
+    fn arbiter_ignores_second_key_while_one_gesture_is_active() {
+        let start = Instant::now();
+        let mut a = Arbiter::default();
+        assert_eq!(
+            a.on_key(Mode::Cleanup, KeyEdge::TriggerDown, start),
+            Some((Mode::Cleanup, Command::Prepare))
+        );
+        // Primary key edges are ignored while clean-up owns the gesture.
+        assert_eq!(
+            a.on_key(
+                Mode::Direct,
+                KeyEdge::TriggerDown,
+                start + Duration::from_millis(50)
+            ),
+            None
+        );
+        assert_eq!(
+            a.on_time(start + Duration::from_millis(200)),
+            Some((Mode::Cleanup, Command::Hold))
+        );
+        assert_eq!(
+            a.on_key(
+                Mode::Cleanup,
+                KeyEdge::TriggerUp,
+                start + Duration::from_millis(400)
+            ),
+            Some((Mode::Cleanup, Command::Commit))
+        );
+        a.release_if_idle(false);
+        // Now the primary key can start a gesture.
+        assert_eq!(
+            a.on_key(
+                Mode::Direct,
+                KeyEdge::TriggerDown,
+                start + Duration::from_millis(500)
+            ),
+            Some((Mode::Direct, Command::Prepare))
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_falls_back_to_replaced_raw_and_runs_replacements_on_cleaned() {
+        let mut config = Config::default();
+        config
+            .replacements
+            .insert("cloud code".into(), "Claude Code".into());
+        config.languages = vec!["en".into()];
+
+        // Clean-up succeeds: replacements still run on the cleaned text.
+        let (text, notice) = finalize_cleanup(&config, "um cloud code works", |_| async {
+            Ok("Cloud code works.".into())
+        })
+        .await;
+        assert_eq!(text, "Claude Code works.");
+        assert!(notice.is_none());
+
+        // Clean-up fails: raw text after replacements and fillers is kept, with one-line reason.
+        let (text, notice) = finalize_cleanup(&config, "Um, cloud code works", |_| async {
+            Err(anyhow!("timed out"))
+        })
+        .await;
+        assert_eq!(text, "Claude Code works");
+        assert!(notice.unwrap().contains("timed out"));
+
+        // Blank transcript never calls the clean-up function.
+        let (text, notice) = finalize_cleanup(&config, "   ", |_| async {
+            panic!("blank transcript must never be sent")
+        })
+        .await;
+        assert_eq!(text, "");
+        assert!(notice.is_none());
     }
 }

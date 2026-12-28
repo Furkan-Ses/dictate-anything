@@ -34,33 +34,81 @@ pub fn safe_detail(detail: &str, secret: &str) -> String {
 }
 
 /// Validates a header value carrying an API key and marks it sensitive for debug logging.
-pub fn sensitive_header(engine: EngineKind, value: &str) -> Result<HeaderValue> {
-    let mut header = HeaderValue::from_str(value).map_err(|_| {
-        anyhow!(
-            "{}: the key has characters a key cannot have",
-            engine.name()
-        )
-    })?;
+pub fn sensitive_header(service: &str, value: &str) -> Result<HeaderValue> {
+    let mut header = HeaderValue::from_str(value)
+        .map_err(|_| anyhow!("{service}: the key has characters a key cannot have"))?;
     header.set_sensitive(true);
     Ok(header)
 }
 
+pub fn is_loopback(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let ip = host.trim_start_matches('[').trim_end_matches(']');
+    ip.parse::<std::net::IpAddr>()
+        .is_ok_and(|addr| addr.is_loopback())
+}
+
+/// Checks a base URL before sending API keys or text, requiring HTTPS except on loopback.
+/// Returns the full URL with `suffix` appended and whether the host is loopback.
+pub fn endpoint(service: &str, setting: &str, base: &str, suffix: &str) -> Result<(String, bool)> {
+    if base.chars().any(char::is_control) {
+        bail!("{service}: invalid {setting}. Check the settings");
+    }
+    let parsed = reqwest::Url::parse(base)
+        .with_context(|| format!("{service}: invalid {setting} '{base}'. Check the settings"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!(
+            "{service}: {setting} must not contain credentials. Use: {COMMAND} key set {service}"
+        );
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        bail!("{service}: {setting} must not have a query or fragment. Check the settings");
+    }
+    let loopback = is_loopback(&parsed);
+    match parsed.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        "http" => bail!(
+            "{service}: {setting} must use https:// so your API key and data stay private \
+             (http:// is allowed only for localhost)"
+        ),
+        other => bail!("{service}: unsupported address scheme '{other}' in {setting}"),
+    }
+    if parsed.host_str().is_none() {
+        bail!("{service}: {setting} has no host. Check the settings");
+    }
+    Ok((
+        format!("{}/{suffix}", parsed.as_str().trim_end_matches('/')),
+        loopback,
+    ))
+}
+
 /// What to tell the user for a refused request.
-pub fn refused(engine: EngineKind, status: u16, detail: &str, secret: &str) -> anyhow::Error {
-    let name = engine.name();
+pub fn refused(service: &str, status: u16, detail: &str, secret: &str) -> anyhow::Error {
+    let fallback_hint = if service == "cleanup" {
+        "Check your cleanup account"
+    } else {
+        "Add credit, or use the offline engine: dictate config set engine local"
+    };
+    let rate_hint = if service == "cleanup" {
+        "Wait a moment and try again"
+    } else {
+        "Wait a moment, or use the offline engine: dictate config set engine local"
+    };
     let what = match status {
-        401 | 403 => format!("the key was refused. Run: {COMMAND} key set {name}"),
-        402 => "the account has no credit left. Add credit, or use the offline engine: \
-                dictate config set engine local"
-            .into(),
-        429 => "too many requests or the usage limit is reached. Wait a moment, or use the \
-                offline engine: dictate config set engine local"
-            .into(),
+        401 | 403 => format!("the key was refused. Run: {COMMAND} key set {service}"),
+        402 => format!("the account has no credit left. {fallback_hint}"),
+        429 => format!("too many requests or the usage limit is reached. {rate_hint}"),
         500.. => "the service is having trouble. Try again in a moment".into(),
-        _ => "the request was not accepted. Check the engine's settings".into(),
+        _ => format!("the request was not accepted. Check the {service} settings"),
     };
     let detail = safe_detail(detail, secret);
-    anyhow!("{name}: {what} (status {status}: {detail})")
+    anyhow!("{service}: {what} (status {status}: {detail})")
 }
 
 /// Opens a WebSocket with the key in a header.
@@ -74,7 +122,7 @@ pub async fn connect(
     let mut request = url
         .into_client_request()
         .with_context(|| format!("{name}: bad address {url}"))?;
-    let header_value = sensitive_header(engine, value)?;
+    let header_value = sensitive_header(name, value)?;
     request
         .headers_mut()
         .insert(HeaderName::from_static(header), header_value);
@@ -92,7 +140,7 @@ pub async fn connect(
             let body = response.body().as_deref().unwrap_or_default();
             let capped = &body[..body.len().min(MAX_ERROR_BODY)];
             Err(refused(
-                engine,
+                name,
                 response.status().as_u16(),
                 &String::from_utf8_lossy(capped),
                 value,
@@ -117,21 +165,21 @@ pub fn http() -> Result<reqwest::Client> {
 
 /// Reads an HTTP response body up to `limit` bytes, rejecting larger answers.
 pub async fn read_body(
-    engine: EngineKind,
+    service: &str,
     mut response: reqwest::Response,
     limit: usize,
 ) -> Result<String> {
     if response.content_length().is_some_and(|n| n > limit as u64) {
-        bail!("{}: the answer is too long", engine.name());
+        bail!("{service}: the answer is too long");
     }
     let mut out = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .with_context(|| format!("{}: the answer broke off. Check the network", engine.name()))?
+        .with_context(|| format!("{service}: the answer broke off. Check the network"))?
     {
         if out.len().saturating_add(chunk.len()) > limit {
-            bail!("{}: the answer is too long", engine.name());
+            bail!("{service}: the answer is too long");
         }
         out.extend_from_slice(&chunk);
     }
@@ -156,20 +204,19 @@ pub async fn read_error_body(mut response: reqwest::Response) -> String {
 
 /// Proves a key with a free read-only request.
 pub async fn check_key(
-    engine: EngineKind,
+    service: &str,
     url: &str,
     header: &'static str,
     value: &str,
 ) -> Result<String> {
-    let name = engine.name();
-    let header_value = sensitive_header(engine, value)?;
+    let header_value = sensitive_header(service, value)?;
     let response = http()?
         .get(url)
         .header(header, header_value)
         .timeout(CONNECT)
         .send()
         .await
-        .with_context(|| format!("{name}: cannot reach the service. Check the network"))?;
+        .with_context(|| format!("{service}: cannot reach the service. Check the network"))?;
     let status = response.status().as_u16();
     if response.status().is_success() {
         return Ok("the key works".into());
@@ -179,7 +226,23 @@ pub async fn check_key(
     if body.contains("missing_permissions") || status == 404 {
         return Ok("key found (the service did not let it be checked)".into());
     }
-    Err(refused(engine, status, &body, value))
+    Err(refused(service, status, &body, value))
+}
+
+/// Checks that a local server without an API key answers at all.
+pub async fn check_reachable(service: &str, url: &str) -> Result<String> {
+    let response = http()?
+        .get(url)
+        .timeout(CONNECT)
+        .send()
+        .await
+        .with_context(|| format!("{service}: cannot reach the server. Start it and try again"))?;
+    let status = response.status().as_u16();
+    if response.status().is_success() || status == 404 {
+        return Ok("server reachable".into());
+    }
+    let body = read_error_body(response).await;
+    Err(refused(service, status, &body, ""))
 }
 
 /// Stand-ins for the services, for tests.
@@ -279,13 +342,7 @@ mod tests {
             let _ = s.write_all(resp.as_bytes()).await;
         });
 
-        let res = check_key(
-            EngineKind::ElevenLabs,
-            &origin_url,
-            "xi-api-key",
-            "dummy-secret-key",
-        )
-        .await;
+        let res = check_key("elevenlabs", &origin_url, "xi-api-key", "dummy-secret-key").await;
         assert!(res.is_err(), "redirect must not succeed as a valid key");
         let captured = leaked.lock().unwrap().clone();
         assert!(
@@ -296,13 +353,7 @@ mod tests {
 
     #[test]
     fn refused_sanitizes_control_characters_in_server_detail() {
-        let err = refused(
-            EngineKind::OpenAi,
-            401,
-            "bad\x1b]52;c;YQ==\x07\r\nnext",
-            "k",
-        )
-        .to_string();
+        let err = refused("openai", 401, "bad\x1b]52;c;YQ==\x07\r\nnext", "k").to_string();
         assert!(
             !err.chars().any(char::is_control),
             "control chars in error: {err:?}"
@@ -313,7 +364,7 @@ mod tests {
     fn refused_redacts_echoed_api_key_even_at_truncation_boundary() {
         let key = "sk_CANARYKEY_9f8e7d6c5b4a3210";
         let short = refused(
-            EngineKind::OpenAi,
+            "openai",
             401,
             &format!("Incorrect key: Bearer {key}"),
             &format!("Bearer {key}"),
@@ -323,7 +374,7 @@ mod tests {
         assert!(short.contains("[redacted]"), "{short}");
 
         let detail = format!("{}Incorrect key: Bearer {key}", "x".repeat(175));
-        let err = refused(EngineKind::OpenAi, 401, &detail, &format!("Bearer {key}")).to_string();
+        let err = refused("openai", 401, &detail, &format!("Bearer {key}")).to_string();
         assert!(
             !err.contains("sk_") && !err.contains("CANARYKEY"),
             "partial key leaked across 200-char truncation boundary: {err}"
@@ -349,7 +400,7 @@ mod tests {
         });
 
         let http_err = check_key(
-            EngineKind::OpenAi,
+            "openai",
             &format!("http://{addr}/v1/models"),
             "authorization",
             &format!("Bearer {key}"),
@@ -376,9 +427,9 @@ mod tests {
 
     #[test]
     fn sensitive_header_marks_value_sensitive_and_hides_bad_keys() {
-        let ok = sensitive_header(EngineKind::ElevenLabs, "dummy-key").unwrap();
+        let ok = sensitive_header("elevenlabs", "dummy-key").unwrap();
         assert!(ok.is_sensitive());
-        let err = sensitive_header(EngineKind::ElevenLabs, "bad\nkey-secret")
+        let err = sensitive_header("elevenlabs", "bad\nkey-secret")
             .unwrap_err()
             .to_string();
         assert!(!err.contains("key-secret"), "{err}");
@@ -399,7 +450,7 @@ mod tests {
             let _ = s.write_all(head.as_bytes()).await;
             let _ = s.write_all(body.as_bytes()).await;
         });
-        let err = check_key(EngineKind::OpenAi, &url, "authorization", "Bearer k")
+        let err = check_key("openai", &url, "authorization", "Bearer k")
             .await
             .unwrap_err()
             .to_string();

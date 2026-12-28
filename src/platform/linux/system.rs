@@ -4,9 +4,35 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 
 use super::keys::{Keyboards, codes, key_code};
-use crate::config::{APP, COMMAND, Config};
+use crate::config::{APP, COMMAND, Config, Hotkey};
 use crate::ipc::{self, Request};
 use crate::platform::Check;
+
+fn keyboard_check(name: &'static str, hotkey: Hotkey, choose_cmd: &str) -> Check {
+    let mut keyboards = Keyboards::new(codes(hotkey));
+    keyboards.refresh();
+    // Each part must be on some keyboard.
+    let complete = hotkey.parts().all(|part| {
+        part.keys().into_iter().filter_map(key_code).any(|code| {
+            keyboards
+                .iter_mut()
+                .any(|k| k.device.supported_keys().is_some_and(|s| s.contains(code)))
+        })
+    });
+    if complete {
+        let n = keyboards.iter_mut().count();
+        Check::ok(name, format!("{hotkey} on {n} device(s)"))
+    } else {
+        Check::failed(
+            name,
+            format!(
+                "no readable keyboard has {hotkey}; allow access, or choose another with \
+                 `{choose_cmd}`"
+            ),
+            permission_fix(),
+        )
+    }
+}
 
 const RULES: &str = include_str!("../../../packaging/linux/70-dictate-anything.rules");
 const RULES_PATH: &str = "/etc/udev/rules.d/70-dictate-anything.rules";
@@ -43,30 +69,18 @@ pub fn checks(config: &Config) -> Vec<Check> {
         )
     });
 
-    let mut keyboards = Keyboards::new(codes(config.hotkey));
-    keyboards.refresh();
-    // Each part must be on some keyboard.
-    let complete = config.hotkey.parts().all(|part| {
-        part.keys().into_iter().filter_map(key_code).any(|code| {
-            keyboards
-                .iter_mut()
-                .any(|k| k.device.supported_keys().is_some_and(|s| s.contains(code)))
-        })
-    });
-    all.push(if complete {
-        let n = keyboards.iter_mut().count();
-        Check::ok("keyboard", format!("{} on {n} device(s)", config.hotkey))
-    } else {
-        Check::failed(
-            "keyboard",
-            format!(
-                "no readable keyboard has {}; allow access, or choose another with \
-                 `{COMMAND} hotkey <keys>`",
-                config.hotkey
-            ),
-            permission_fix(),
-        )
-    });
+    all.push(keyboard_check(
+        "keyboard",
+        config.hotkey,
+        &format!("{COMMAND} hotkey <keys>"),
+    ));
+    if let Some(cleanup) = config.cleanup.hotkey {
+        all.push(keyboard_check(
+            "cleanup key",
+            cleanup,
+            &format!("{COMMAND} config set cleanup.hotkey <keys>"),
+        ));
+    }
 
     all.push(
         match std::fs::OpenOptions::new().write(true).open("/dev/uinput") {

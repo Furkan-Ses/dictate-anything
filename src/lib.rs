@@ -1,9 +1,11 @@
 pub mod audio;
+pub mod cleanup;
 pub mod config;
 pub mod engine;
 pub mod gesture;
 pub mod ipc;
 pub mod overlay;
 pub mod platform;
+pub mod replace;
 pub mod session;
 pub mod words;
