@@ -41,7 +41,10 @@ pub fn run(config: Config) -> Result<()> {
     };
     // Reports a missing permission before any window opens.
     if ready.recv().is_ok() {
-        let reduced = config.overlay.reduced_motion.unwrap_or_else(platform::reduced_motion);
+        let reduced = config
+            .overlay
+            .reduced_motion
+            .unwrap_or_else(platform::reduced_motion);
         overlay.run(config.overlay.enabled, config.overlay.scale, reduced);
     }
     runtime.block_on(main_loop)?
@@ -54,12 +57,25 @@ async fn listen(
 ) -> Result<()> {
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
     ipc::serve(calls_tx).await?;
-    let typist = Arc::new(Mutex::new(Typist::new(&config).context("cannot type into other apps")?));
+    let typist = Arc::new(Mutex::new(
+        Typist::new(&config).context("cannot type into other apps")?,
+    ));
     let (keys_tx, mut keys) = mpsc::unbounded_channel();
     // `toggle` still works from a desktop shortcut when the key cannot be watched.
     if let Err(e) = platform::watch_keys(config.hotkey, keys_tx.clone()) {
         tracing::error!("cannot watch the {} key: {e:#}", config.hotkey);
-        platform::notify(APP, &format!("Cannot watch the {} key. Run: {COMMAND} doctor", config.hotkey));
+        platform::notify(
+            APP,
+            &format!(
+                "Cannot watch the {} key. Run: {COMMAND} doctor",
+                config.hotkey
+            ),
+        );
+    } else {
+        tracing::info!(
+            "ready: hold {} to talk, tap it twice for hands-free",
+            config.hotkey
+        );
     }
     let _keep_open = keys_tx;
     #[cfg(feature = "local")]
@@ -71,17 +87,22 @@ async fn listen(
             }
         });
     }
-    tracing::info!("ready: hold {} to talk, tap it twice for hands-free", config.hotkey);
     let _ = ready.send(());
 
     let mut gesture = Gesture::default();
     let mut active: Option<Dictation> = None;
     let latest = Arc::new(Mutex::new(0u64));
-    let studio = Studio { config, overlay, typist, latest };
+    let studio = Studio {
+        config,
+        overlay,
+        typist,
+        latest,
+    };
     loop {
         let too_long = active.as_ref().map(|d| d.started + LONGEST);
         let wake = [gesture.deadline(), too_long].into_iter().flatten().min();
-        let sleep = tokio::time::sleep_until(wake.unwrap_or_else(|| Instant::now() + LONGEST).into());
+        let sleep =
+            tokio::time::sleep_until(wake.unwrap_or_else(|| Instant::now() + LONGEST).into());
         let command = tokio::select! {
             Some(key) = keys.recv() => gesture.on_key(key, Instant::now()),
             Some((request, reply)) = calls.recv() => {
@@ -167,7 +188,7 @@ struct Dictation {
 
 struct Work {
     engine: JoinHandle<Result<String>>,
-    typing: JoinHandle<Typed>,
+    typed: oneshot::Receiver<Typed>,
     full_text: oneshot::Sender<Option<String>>,
     cancelled: Arc<AtomicBool>,
 }
@@ -224,11 +245,19 @@ impl Studio {
         let typist = self.typist.clone();
         let flag = cancelled.clone();
         let live = self.config.live;
-        let typing = tokio::task::spawn_blocking(move || {
+        let (typed_tx, typed) = oneshot::channel();
+        tokio::task::spawn_blocking(move || {
             let mut typist = typist.lock().unwrap_or_else(|e| e.into_inner());
-            type_text(&mut *typist, updates, full_text_rx, &flag, live)
+            let _ = typed_tx.send(type_text(&mut *typist, updates, full_text_rx, &flag, live));
+            // Putting the clipboard back takes a moment; nobody has to wait for it.
+            typist.finish();
         });
-        d.work = Some(Work { engine, typing, full_text, cancelled });
+        d.work = Some(Work {
+            engine,
+            typed,
+            full_text,
+            cancelled,
+        });
     }
 
     fn discard(&self, d: Dictation) {
@@ -277,7 +306,9 @@ async fn finish(
     work: Option<Work>,
 ) -> Result<bool> {
     let released = Instant::now();
-    let Some(mut work) = work else { return Ok(false) };
+    let Some(mut work) = work else {
+        return Ok(false);
+    };
     let microphone = stop(recorder).await;
     let samples = recording.await?;
     if let Err(e) = microphone {
@@ -307,7 +338,7 @@ async fn finish(
         Err(e) => (None, Some(e)),
     };
     let _ = work.full_text.send(text.clone());
-    let typed = work.typing.await?;
+    let typed = work.typed.await.context("typing stopped unexpectedly")?;
     if let Some(e) = error {
         let kept = keep_failed(&samples).map_or_else(
             |e| format!("the recording could not be kept: {e:#}"),
@@ -318,7 +349,11 @@ async fn finish(
     tracing::info!(
         seconds = length.as_secs_f32(),
         wait_ms = released.elapsed().as_millis() as u64,
-        words = text.as_deref().unwrap_or_default().split_whitespace().count(),
+        words = text
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .count(),
         "done"
     );
     match typed.problem {
@@ -366,7 +401,6 @@ trait Keyboard {
     fn focused_app(&self) -> Option<String>;
     fn ready(&mut self) -> bool;
     fn type_text(&mut self, text: &str) -> Result<()>;
-    fn finish(&mut self);
     fn copy(&mut self, text: &str) -> Result<()>;
 }
 
@@ -380,12 +414,22 @@ impl Keyboard for Typist {
     fn type_text(&mut self, text: &str) -> Result<()> {
         self.type_text(text)
     }
-    fn finish(&mut self) {
-        self.finish();
-    }
     fn copy(&mut self, text: &str) -> Result<()> {
         self.copy(text)
     }
+}
+
+/// The text comes from a model or a server. A line break or an escape code in it could send a
+/// message or run a command in the focused app, so only visible characters get through.
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
 }
 
 /// Types words as they settle, then whatever is missing from the full text.
@@ -413,7 +457,7 @@ fn type_text(
             return;
         }
         app = app.take().or(focused);
-        match keyboard(waiting) {
+        match keyboard(&printable(waiting)) {
             Ok(()) => {
                 out.any = true;
                 waiting.clear();
@@ -430,7 +474,12 @@ fn type_text(
             Err(mpsc::error::TryRecvError::Empty) => {
                 if !waiting.is_empty() && keyboard.ready() {
                     let focused = keyboard.focused_app();
-                    put(&mut |t| keyboard.type_text(t), focused, &mut waiting, &mut out);
+                    put(
+                        &mut |t| keyboard.type_text(t),
+                        focused,
+                        &mut waiting,
+                        &mut out,
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
@@ -446,13 +495,17 @@ fn type_text(
         std::thread::sleep(Duration::from_millis(15));
     }
     let focused = keyboard.focused_app();
-    put(&mut |t| keyboard.type_text(t), focused, &mut waiting, &mut out);
-    keyboard.finish();
+    put(
+        &mut |t| keyboard.type_text(t),
+        focused,
+        &mut waiting,
+        &mut out,
+    );
 
     if let (Some(problem), Some(full)) = (&mut out.problem, &full)
         && !cancelled.load(Ordering::Acquire)
     {
-        problem.push_str(match keyboard.copy(full.trim()) {
+        problem.push_str(match keyboard.copy(&printable(full.trim())) {
             Ok(()) => "; the whole text is on your clipboard",
             Err(_) => "; the text could not be typed",
         });
@@ -469,13 +522,19 @@ mod tests {
         ready: bool,
         typed: Vec<String>,
         clipboard: String,
-        finished: bool,
     }
 
     impl Keyboard for Fake {
         fn focused_app(&self) -> Option<String> {
             // The user moves on after the first text.
-            Some(if self.app == "moves" && !self.typed.is_empty() { "other" } else { "editor" }.into())
+            Some(
+                if self.app == "moves" && !self.typed.is_empty() {
+                    "other"
+                } else {
+                    "editor"
+                }
+                .into(),
+            )
         }
         fn ready(&mut self) -> bool {
             self.ready
@@ -484,9 +543,6 @@ mod tests {
             self.typed.push(text.into());
             Ok(())
         }
-        fn finish(&mut self) {
-            self.finished = true;
-        }
         fn copy(&mut self, text: &str) -> Result<()> {
             self.clipboard = text.into();
             Ok(())
@@ -494,10 +550,19 @@ mod tests {
     }
 
     fn run(app: &'static str, live: bool, full: Option<&str>, cancel: bool) -> (Fake, Typed) {
-        let mut fake = Fake { app, ready: true, typed: vec![], clipboard: String::new(), finished: false };
+        let mut fake = Fake {
+            app,
+            ready: true,
+            typed: vec![],
+            clipboard: String::new(),
+        };
         let (tx, rx) = mpsc::unbounded_channel();
         let (full_tx, full_rx) = oneshot::channel();
-        tx.send(Update { confirmed: "Hello big ".into(), ..Update::default() }).unwrap();
+        tx.send(Update {
+            confirmed: "Hello big ".into(),
+            ..Update::default()
+        })
+        .unwrap();
         let full = full.map(str::to_string);
         let sender = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
@@ -506,7 +571,6 @@ mod tests {
         });
         let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(cancel), live);
         sender.join().unwrap();
-        assert!(fake.finished);
         (fake, typed)
     }
 
@@ -531,5 +595,12 @@ mod tests {
     fn a_cancelled_dictation_types_nothing() {
         let (fake, typed) = run("editor", true, None, true);
         assert!(fake.typed.is_empty() && fake.clipboard.is_empty() && !typed.any);
+    }
+
+    #[test]
+    fn text_from_outside_cannot_press_enter_or_send_escape_codes() {
+        assert_eq!(printable("ls\r\nrm\u{1b}[201~\tx"), "ls  rm [201~ x");
+        assert_eq!(printable("a\u{202e}b\u{2028}c"), "ab c");
+        assert_eq!(printable("İğne, 你好 👋🏽 נ"), "İğne, 你好 👋🏽 נ");
     }
 }

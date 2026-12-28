@@ -4,7 +4,12 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-description = "Push-to-talk voice dictation for Linux, macOS and Windows"
+description = "Push-to-talk voice dictation (speech to text) for Linux, macOS and Windows"
+repository = "https://github.com/Furkan-Ses/dictate-anything"
+readme = "README.md"
+keywords = ["dictation", "speech-to-text", "voice-typing", "push-to-talk", "wayland"]
+categories = ["accessibility", "command-line-utilities"]
+exclude = [".github", "docs/*.webp"]
 
 [[bin]]
 name = "dictate"
@@ -18,23 +23,40 @@ local = ["dep:sherpa-onnx"]
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+# Pure Rust unpacking of model archives.
+bzip2 = "0.6"
 clap = { version = "4", features = ["derive"] }
 cpal = "0.18"
 dirs = "6"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+num_cpus = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "http2", "stream"] }
+rpassword = "8.0.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 sherpa-onnx = { version = "2.0.4", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs"] }
+tar = { version = "0.4", default-features = false }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", features = ["wayland-data-control"] }
+evdev = "0.13"
+wl-clipboard-rs = "0.9"
+x11rb = { version = "0.13", features = ["randr", "resource_manager", "shape"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSColor", "NSEvent", "NSGraphics", "NSPanel", "NSPasteboard", "NSAccessibility", "NSResponder", "NSRunningApplication", "objc2-quartz-core", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFData", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSEnumerator", "NSGeometry", "NSObjCRuntime", "NSRange", "NSRunLoop", "NSString", "objc2-core-foundation"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

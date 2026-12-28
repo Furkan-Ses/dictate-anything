@@ -1,0 +1,35 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `dictate doctor --json`
+      description: It contains no API keys. It does name your microphone; edit that out if you like.
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: "Ubuntu 24.04, GNOME on Wayland / macOS 15 / Windows 11"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Output of `dictate --version`
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: App you were dictating into

@@ -42,17 +42,19 @@ impl Recorder {
         // The audio stream may not move between threads on every system, so it lives in its own.
         let thread = std::thread::Builder::new()
             .name("microphone".into())
-            .spawn(move || match open(wanted.as_deref(), level.clone(), samples) {
-                Ok(stream) => {
-                    let _ = ready_tx.send(Ok(()));
-                    let _ = stopped.recv();
-                    drop(stream);
-                    level.set(0.0);
-                }
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e));
-                }
-            })?;
+            .spawn(
+                move || match open(wanted.as_deref(), level.clone(), samples) {
+                    Ok(stream) => {
+                        let _ = ready_tx.send(Ok(()));
+                        let _ = stopped.recv();
+                        drop(stream);
+                        level.set(0.0);
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                    }
+                },
+            )?;
         ready
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| anyhow!("the microphone does not answer"))??;
@@ -75,9 +77,9 @@ impl Drop for Recorder {
 fn find_device(wanted: Option<&str>) -> Result<cpal::Device> {
     let host = cpal::default_host();
     let Some(wanted) = wanted else {
-        return host
-            .default_input_device()
-            .context("no microphone found. Connect one, or choose it in the system's sound settings");
+        return host.default_input_device().context(
+            "no microphone found. Connect one, or choose it in the system's sound settings",
+        );
     };
     host.input_devices()?
         .find(|d| device_name(d) == wanted)
@@ -204,8 +206,13 @@ impl Converter {
     fn kernel(&self, distance: f64) -> f64 {
         use std::f64::consts::PI;
         let x = distance * self.cutoff;
-        let window = 0.5 + 0.5 * (PI * (distance / (self.reach as f64 + 1.0)).clamp(-1.0, 1.0)).cos();
-        if x.abs() < 1e-9 { window } else { (PI * x).sin() / (PI * x) * window }
+        let window =
+            0.5 + 0.5 * (PI * (distance / (self.reach as f64 + 1.0)).clamp(-1.0, 1.0)).cos();
+        if x.abs() < 1e-9 {
+            window
+        } else {
+            (PI * x).sin() / (PI * x) * window
+        }
     }
 }
 
@@ -227,7 +234,10 @@ impl Default for Meter {
 
 impl Meter {
     fn update(&mut self, samples: &[i16]) -> f32 {
-        let sum: f32 = samples.iter().map(|s| (f32::from(*s) / 32768.0).powi(2)).sum();
+        let sum: f32 = samples
+            .iter()
+            .map(|s| (f32::from(*s) / 32768.0).powi(2))
+            .sum();
         let db = 10.0 * (sum / samples.len() as f32 + 1e-9).log10();
         let floor = self.floor.get_or_insert(db.clamp(-70.0, -45.0));
         *floor += (db.clamp(-75.0, -30.0) - *floor) * if db < *floor { 0.2 } else { 0.002 };
@@ -260,8 +270,10 @@ pub fn read_wav(bytes: &[u8]) -> Result<Vec<i16>> {
                 }
                 let end = body.saturating_add(size as usize).min(bytes.len());
                 let samples: Vec<f32> = bytes[body..end]
-                    .chunks_exact(2)
-                    .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
                     .collect();
                 let mut convert = Converter::new(rate, usize::from(channels));
                 let mut out = convert.push(&samples);
@@ -272,7 +284,9 @@ pub fn read_wav(bytes: &[u8]) -> Result<Vec<i16>> {
             }
             _ => {}
         }
-        at = body.saturating_add(size as usize).saturating_add(size as usize & 1);
+        at = body
+            .saturating_add(size as usize)
+            .saturating_add(size as usize & 1);
     }
     bail!("the WAV file has no audio")
 }
@@ -311,27 +325,53 @@ mod tests {
     }
 
     fn rms(s: &[i16]) -> f32 {
-        (s.iter().map(|v| (f32::from(*v) / 32768.0).powi(2)).sum::<f32>() / s.len() as f32).sqrt()
+        (s.iter()
+            .map(|v| (f32::from(*v) / 32768.0).powi(2))
+            .sum::<f32>()
+            / s.len() as f32)
+            .sqrt()
     }
 
     #[test]
     fn resampling_keeps_speech_and_removes_what_would_fold_back() {
         for rate in [16_000, 44_100, 48_000, 8_000] {
             let mut c = Converter::new(rate, 2);
-            let out: Vec<i16> = tone(rate, 1000.0, 2).chunks(882).flat_map(|b| c.push(b)).collect();
-            assert!((15_900..=16_000).contains(&out.len()), "{rate}: {}", out.len());
-            assert!((rms(&out[400..]) - 0.354).abs() < 0.01, "{rate}: {}", rms(&out[400..]));
+            let out: Vec<i16> = tone(rate, 1000.0, 2)
+                .chunks(882)
+                .flat_map(|b| c.push(b))
+                .collect();
+            assert!(
+                (15_900..=16_000).contains(&out.len()),
+                "{rate}: {}",
+                out.len()
+            );
+            assert!(
+                (rms(&out[400..]) - 0.354).abs() < 0.01,
+                "{rate}: {}",
+                rms(&out[400..])
+            );
         }
         let high = Converter::new(48_000, 1).push(&tone(48_000, 11_000.0, 1));
-        assert!(rms(&high[400..15_000]) < 0.003, "{}", rms(&high[400..15_000]));
+        assert!(
+            rms(&high[400..15_000]) < 0.003,
+            "{}",
+            rms(&high[400..15_000])
+        );
     }
 
     #[test]
     fn wav_round_trip_and_broken_files() {
-        let samples: Vec<i16> = (0..1600).map(|i| ((i as f32 * 0.2).sin() * 9000.0) as i16).collect();
+        let samples: Vec<i16> = (0..1600)
+            .map(|i| ((i as f32 * 0.2).sin() * 9000.0) as i16)
+            .collect();
         let back = read_wav(&write_wav(&samples)).unwrap();
         assert_eq!(back.len(), samples.len());
-        assert!(back[100..1500].iter().zip(&samples[100..]).all(|(a, b)| (a - b).abs() < 90));
+        assert!(
+            back[100..1500]
+                .iter()
+                .zip(&samples[100..])
+                .all(|(a, b)| (a - b).abs() < 90)
+        );
         assert!(read_wav(b"RIFF").is_err());
         assert!(read_wav(b"RIFF\0\0\0\0WAVEfmt \xff\xff\xff\xff").is_err());
     }
@@ -340,7 +380,9 @@ mod tests {
     fn the_meter_separates_voice_from_noise() {
         let mut m = Meter::default();
         let quiet = vec![30i16; 160];
-        let loud: Vec<i16> = (0..160).map(|i| if i % 2 == 0 { 6000 } else { -6000 }).collect();
+        let loud: Vec<i16> = (0..160)
+            .map(|i| if i % 2 == 0 { 6000 } else { -6000 })
+            .collect();
         for _ in 0..50 {
             m.update(&quiet);
         }

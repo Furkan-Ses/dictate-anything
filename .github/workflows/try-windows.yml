@@ -8,6 +8,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: never
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -15,7 +16,9 @@ jobs:
           cache-on-failure: true
       - run: rustc --version
       - name: clippy
-        run: cargo clippy --all-targets -- -D warnings -A clippy::chunks_exact_to_as_chunks -A clippy::approx_constant -A clippy::needless_question_mark
+        run: cargo clippy --all-targets -- -D warnings
+      - run: cargo fmt --check
+        if: success() || failure()
       - run: cargo test
       - name: real desktop
         timeout-minutes: 4

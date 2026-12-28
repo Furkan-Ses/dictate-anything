@@ -1,8 +1,9 @@
 //! Draws the recording indicator, pixel by pixel. No image, font or icon file is involved.
 //!
-//! The idea: a text caret opens into a dark capsule. Inside it a few threads of light carry your
-//! voice from the middle outwards. When you stop, the threads pull taut, a bead of light runs
-//! along them in writing direction, and the capsule closes back into the caret.
+//! The idea: a few threads of light grow out of a text caret and carry your voice from the middle
+//! outwards. There is no box around them: a soft shadow follows every thread, so they read on any
+//! background. When you stop, the threads pull taut, a bead of light runs along them in writing
+//! direction, and they draw back into the caret.
 
 /// What the indicator tells the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -19,14 +20,14 @@ pub enum Status {
     Failed,
 }
 
-/// Window size in logical pixels. The capsule is smaller: the rest is room for its shadow.
+/// Window size in logical pixels. The rest around the threads is room for their light and shadow.
 pub const WIDTH: f32 = 232.0;
 pub const HEIGHT: f32 = 84.0;
 
-const CAPSULE: (f32, f32) = (176.0, 44.0);
 const CARET: (f32, f32) = (3.0, 24.0);
 const CENTER_Y: f32 = 38.0;
-const THREAD_INSET: f32 = 20.0;
+/// From the middle to where the threads end.
+const REACH: f32 = 76.0;
 const HISTORY: usize = 32;
 const HISTORY_STEP: f32 = 1.0 / 80.0;
 
@@ -34,10 +35,12 @@ type Rgb = [f32; 3];
 const INK: Rgb = [0.062, 0.055, 0.060];
 const IVORY: Rgb = [1.0, 0.957, 0.902];
 const EMBER: Rgb = [1.0, 0.365, 0.235];
-const AMBER: Rgb = [1.0, 0.722, 0.318];
-const ROSE: Rgb = [0.965, 0.318, 0.482];
+const AMBER: Rgb = [1.0, 0.722, 0.32];
+const ROSE: Rgb = [0.965, 0.32, 0.482];
 const ICE: Rgb = [0.560, 0.800, 1.0];
 const RED: Rgb = [1.0, 0.267, 0.251];
+/// Half the width of a thread.
+const CORE: f32 = 0.78;
 
 /// Spatial frequency, speed, phase, height, brightness and position between ember and amber.
 struct Thread {
@@ -50,11 +53,46 @@ struct Thread {
 }
 
 const THREADS: [Thread; 5] = [
-    Thread { freq: 5.2, speed: 4.1, phase: 0.0, height: 1.00, light: 1.00, warmth: 0.55 },
-    Thread { freq: 6.9, speed: -3.3, phase: 1.9, height: 0.82, light: 0.62, warmth: 0.05 },
-    Thread { freq: 4.1, speed: 2.6, phase: 4.2, height: 0.92, light: 0.52, warmth: 1.00 },
-    Thread { freq: 8.8, speed: 5.0, phase: 2.7, height: 0.52, light: 0.40, warmth: 0.30 },
-    Thread { freq: 3.3, speed: -1.9, phase: 5.4, height: 0.66, light: 0.34, warmth: 0.80 },
+    Thread {
+        freq: 5.2,
+        speed: 4.1,
+        phase: 0.0,
+        height: 1.00,
+        light: 1.00,
+        warmth: 0.55,
+    },
+    Thread {
+        freq: 6.9,
+        speed: -3.3,
+        phase: 1.9,
+        height: 0.82,
+        light: 0.62,
+        warmth: 0.05,
+    },
+    Thread {
+        freq: 4.1,
+        speed: 2.6,
+        phase: 4.2,
+        height: 0.92,
+        light: 0.52,
+        warmth: 1.00,
+    },
+    Thread {
+        freq: 8.8,
+        speed: 5.0,
+        phase: 2.7,
+        height: 0.52,
+        light: 0.40,
+        warmth: 0.30,
+    },
+    Thread {
+        freq: 3.3,
+        speed: -1.9,
+        phase: 5.4,
+        height: 0.66,
+        light: 0.34,
+        warmth: 0.80,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -154,10 +192,15 @@ impl Animator {
         }
 
         let leaving = self.target_opacity() == 0.0;
-        self.opacity
-            .step(self.target_opacity(), if leaving { 26.0 } else { 48.0 }, 1.0, dt);
+        self.opacity.step(
+            self.target_opacity(),
+            if leaving { 26.0 } else { 48.0 },
+            1.0,
+            dt,
+        );
         self.opacity.value = self.opacity.value.clamp(0.0, 1.0);
-        self.caret.step(if leaving { 0.0 } else { 1.0 }, 34.0, 1.0, dt);
+        self.caret
+            .step(if leaving { 0.0 } else { 1.0 }, 34.0, 1.0, dt);
 
         let wants_open = match self.status {
             Status::Done | Status::Hidden => 0.0,
@@ -177,7 +220,8 @@ impl Animator {
         self.taut.step(on(!recording), 24.0, 1.0, dt);
         self.pins
             .step(on(self.status == Status::HandsFree), 20.0, 0.62, dt);
-        self.cold.step(on(self.status == Status::Working), 14.0, 1.0, dt);
+        self.cold
+            .step(on(self.status == Status::Working), 14.0, 1.0, dt);
         self.failure
             .step(on(self.status == Status::Failed), 13.0, 0.6, dt);
     }
@@ -219,21 +263,19 @@ impl Animator {
         }
 
         let open = self.open.value.max(0.0);
-        let body_w = CARET.0 + (CAPSULE.0 - CARET.0) * open;
         let caret_h = CARET.1 * (0.35 + 0.65 * self.caret.value.clamp(0.0, 1.2));
-        let body_h = caret_h + (CAPSULE.1 - caret_h) * smooth(0.0, 0.55, open).min(1.0);
         let shake = if self.reduced_motion || self.status != Status::Failed {
             0.0
         } else {
             4.5 * (self.since * 46.0).sin() * (-self.since * 9.0).exp()
         };
         let cx = WIDTH / 2.0 + shake;
-        let half = (body_w / 2.0, body_h / 2.0);
-        let radius = half.0.min(half.1);
-        // The caret is a line of ivory light; the capsule it opens into is dark.
-        let ink = smooth(0.02, 0.30, open);
-        let inside = smooth(0.45, 0.95, open);
-        let reach = CAPSULE.0 / 2.0 - THREAD_INSET;
+        // The threads leave the caret sideways while it dissolves into them.
+        let inside = smooth(0.10, 0.45, open);
+        let caret = 1.0 - smooth(0.10, 0.52, open);
+        let edge = open * (REACH + 26.0);
+        let caret_half = (CARET.0 / 2.0, caret_h / 2.0);
+        let reach = REACH;
         let gap = self.failure.value.max(0.0) * 0.17;
         let bead = self.bead();
         let px = 1.0 / scale;
@@ -261,7 +303,11 @@ impl Animator {
                     spread: 0.30 + 0.70 * (1.0 - u * u).clamp(0.0, 1.0),
                     bead: bead.map_or(0.0, |b| {
                         let behind = b - u;
-                        if behind >= 0.0 { (-behind * 3.4).exp() } else { (behind * 26.0).exp() }
+                        if behind >= 0.0 {
+                            (-behind * 3.4).exp()
+                        } else {
+                            (behind * 26.0).exp()
+                        }
                     }),
                 };
                 if inside > 0.0 {
@@ -289,67 +335,61 @@ impl Animator {
             let y = (j as f32 + 0.5) * px - CENTER_Y;
             for (i, col) in columns.iter().enumerate() {
                 let x = (i as f32 + 0.5) * px - cx;
-                let d = capsule_distance(x, y, half, radius);
-                let cover = (0.5 - d * scale).clamp(0.0, 1.0);
                 let mut p = Pixel::default();
 
-                let sd = capsule_distance(x, y - 5.0, half, radius);
-                let shadow = (0.16 + 0.18 * ink) * (1.0 - smooth(-7.0, 17.0, sd)).powi(2);
-                p.over([0.0; 3], shadow);
+                let d = capsule_distance(x, y, caret_half, caret_half.0);
+                p.over(INK, caret * 0.55 * (-(d.max(0.0) / 2.6).powi(2)).exp());
 
-                // Keeps the ivory caret readable on a white page.
-                let outline = (1.8 - d).clamp(0.0, 1.0) * (1.0 - ink) * (1.0 - cover);
-                p.over(INK, 0.62 * outline);
-
-                if cover > 0.0 {
-                    let top_light = 0.030 * smooth(half.1, -half.1, y);
-                    let glass = INK.map(|c| c + top_light);
-                    p.over(mix(IVORY, glass, ink), cover * (1.0 - 0.06 * ink));
-
-                    let rim = (1.0 - (d + 0.75).abs() / (0.55 + px * 0.5)).clamp(0.0, 1.0) * ink;
-                    let mut rim_light = 0.10 + 0.13 * smooth(half.1 * 0.4, -half.1, y);
-                    if self.pins.value > 0.01 && !self.reduced_motion {
-                        let angle = (y * 2.2).atan2(x) / std::f32::consts::TAU;
-                        let turn = (angle - self.time * 0.19).rem_euclid(1.0);
-                        rim_light += 0.95 * self.pins.value.min(1.0) * turn.powi(6) * smooth(1.0, 0.93, turn);
+                let clip = inside * smooth(edge, edge - 16.0, x.abs());
+                if clip > 0.0 && col.past_end < 20.0 {
+                    let dist: [f32; THREADS.len()] = std::array::from_fn(|k| {
+                        ((y - col.y[k]).abs() * col.slope[k]).hypot(col.past_end)
+                    });
+                    // When taut the threads lie on each other: only one may stay bright.
+                    let share = |k: usize| match k {
+                        0 => 1.0,
+                        _ => col.spread * (1.0 - 0.75 * self.taut.value),
+                    };
+                    // On a dark page the light is enough. On a white one each thread needs a deep
+                    // shade of its own color around it, and a faint shadow below.
+                    for (k, thread) in THREADS.iter().enumerate() {
+                        let deep = col.color[k].map(|c| 0.55 * c * c);
+                        let weight = clip * share(k) * (0.35 + 0.65 * thread.light);
+                        let below = ((y - 4.0 - col.y[k]) * col.slope[k]).hypot(col.past_end);
+                        p.over(INK, 0.10 * weight * (-(below / 5.0).powi(2)).exp());
+                        p.over(deep, 0.78 * weight * (-(dist[k] / 1.9).powi(2)).exp());
                     }
-                    p.add(mix(IVORY, AMBER, 0.35), rim * rim_light * cover);
-
-                    let clip = cover * inside * smooth(-1.0, -5.0, d);
-                    if clip > 0.0 && col.past_end < 15.0 {
-                        for (k, thread) in THREADS.iter().enumerate() {
-                            let dist = ((y - col.y[k]).abs() * col.slope[k]).hypot(col.past_end);
-                            if dist > 15.0 {
-                                continue;
-                            }
-                            let light = thread.light * clip;
-                            let core = smooth(0.62 + px * 0.5, 0.62 - px * 0.5, dist);
-                            let near = (-dist * dist / 5.2).exp();
-                            let far = (-dist / 4.6).exp();
-                            // When taut the threads lie on each other: only one may stay bright.
-                            let share = if k == 0 {
-                                1.0
-                            } else {
-                                col.spread * (1.0 - 0.75 * self.taut.value)
-                            };
-                            let dim = 1.0 - 0.50 * self.cold.value.clamp(0.0, 1.0);
-                            p.add(col.color[k], light * share * dim * (0.42 * near + 0.105 * far));
-                            let heart = mix(col.color[k], IVORY, if k == 0 { 0.72 } else { 0.25 });
-                            p.over(heart, core * light * share * dim);
-                            if k == 0 && col.bead > 0.004 {
-                                let b = col.bead * clip;
-                                p.add(ICE, b * (0.75 * near + 0.24 * far));
-                                p.over(IVORY, (core * 1.2).min(1.0) * b);
-                            }
+                    for (k, thread) in THREADS.iter().enumerate() {
+                        let dist = dist[k];
+                        if dist > 15.0 {
+                            continue;
+                        }
+                        let light = thread.light * clip;
+                        let core = smooth(CORE + px * 0.5, CORE - px * 0.5, dist);
+                        let near = (-dist * dist / 5.2).exp();
+                        let far = (-dist / 4.6).exp() * smooth(15.0, 9.0, dist);
+                        let share = share(k);
+                        let dim = 1.0 - 0.50 * self.cold.value.clamp(0.0, 1.0);
+                        p.add(
+                            col.color[k],
+                            light * share * dim * (0.42 * near + 0.105 * far),
+                        );
+                        let heart = mix(col.color[k], IVORY, if k == 0 { 0.72 } else { 0.25 });
+                        p.over(heart, core * light * share * dim);
+                        if k == 0 && col.bead > 0.004 {
+                            let b = col.bead * clip;
+                            p.add(ICE, b * (0.75 * near + 0.24 * far));
+                            p.over(IVORY, (core * 1.2).min(1.0) * b);
                         }
                     }
-                    if self.pins.value > 0.01 && clip > 0.0 {
-                        let r = 2.5 * self.pins.value.max(0.0);
-                        let to_pin = (x.abs() - reach).hypot(y);
-                        p.add(AMBER, 0.42 * clip * (-(to_pin / 4.2).powi(2)).exp());
-                        p.over(IVORY, ((r - to_pin) * scale + 0.5).clamp(0.0, 1.0) * inside);
-                    }
                 }
+                if self.pins.value > 0.01 && clip > 0.0 {
+                    let r = 2.5 * self.pins.value.max(0.0);
+                    let to_pin = (x.abs() - reach).hypot(y);
+                    p.add(AMBER, 0.42 * clip * (-(to_pin / 4.2).powi(2)).exp());
+                    p.over(IVORY, ((r - to_pin) * scale + 0.5).clamp(0.0, 1.0) * clip);
+                }
+                p.over(IVORY, caret * (0.5 - d * scale).clamp(0.0, 1.0));
                 p.write(&mut frame.rgba[(j * w + i) * 4..][..4], opacity);
             }
         }
@@ -494,7 +534,13 @@ mod tests {
             for _ in 0..12 {
                 a.advance(0.033, 1.0);
                 let f = a.render(1.5);
-                assert!(f.rgba.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+                assert!(
+                    f.rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| p[..3].iter().all(|c| *c <= p[3]))
+                );
             }
         }
     }

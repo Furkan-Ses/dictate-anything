@@ -57,8 +57,8 @@ pub struct Config {
     pub languages: Vec<String>,
     /// Names and terms the engine should spell your way.
     pub vocabulary: Vec<String>,
-    /// Key to hold while speaking; tap it twice for hands-free.
-    pub hotkey: Trigger,
+    /// Key or key combination to hold while speaking; tap it twice for hands-free.
+    pub hotkey: Hotkey,
     /// Type while you speak. Off: type everything at the end.
     pub live: bool,
     /// Leave out filler words where the engine can do that.
@@ -79,7 +79,7 @@ impl Default for Config {
             fallback: None,
             languages: Vec::new(),
             vocabulary: Vec::new(),
-            hotkey: Trigger::default(),
+            hotkey: Hotkey::default(),
             live: true,
             remove_fillers: true,
             microphone: None,
@@ -175,73 +175,302 @@ impl Default for LocalConfig {
     }
 }
 
-/// The push-to-talk key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub enum Trigger {
+/// One physical key. Letters and digits are those of the main block, not the number pad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Key {
     LeftCtrl,
     RightCtrl,
     LeftAlt,
     RightAlt,
+    LeftShift,
+    RightShift,
     LeftSuper,
     RightSuper,
     CapsLock,
     ScrollLock,
     Pause,
     Menu,
+    Insert,
+    Space,
+    Tab,
+    Enter,
+    Backspace,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Up,
+    Down,
+    Left,
+    Right,
+    /// `b'a'` to `b'z'`.
+    Letter(u8),
+    /// 0 to 9.
+    Digit(u8),
     /// F1 to F24.
     F(u8),
+    /// Cancels, so it is never part of a hotkey.
+    Escape,
+    /// Any key without a name here.
+    Other,
 }
 
-impl Default for Trigger {
-    fn default() -> Self {
-        // MacBooks have no right Control key.
-        if cfg!(target_os = "macos") {
-            Self::RightAlt
-        } else {
-            Self::RightCtrl
+impl Key {
+    pub fn is_modifier(self) -> bool {
+        use Key::*;
+        matches!(
+            self,
+            LeftCtrl
+                | RightCtrl
+                | LeftAlt
+                | RightAlt
+                | LeftShift
+                | RightShift
+                | LeftSuper
+                | RightSuper
+        )
+    }
+
+    /// Keys people need for writing and editing text.
+    fn is_typing(self) -> bool {
+        use Key::*;
+        matches!(
+            self,
+            Space
+                | Tab
+                | Enter
+                | Backspace
+                | Delete
+                | Home
+                | End
+                | PageUp
+                | PageDown
+                | Up
+                | Down
+                | Left
+                | Right
+                | Letter(_)
+                | Digit(_)
+        )
+    }
+}
+
+/// The first name of a key is the one that is printed.
+const KEY_NAMES: [(&str, Key); 30] = [
+    ("left_ctrl", Key::LeftCtrl),
+    ("right_ctrl", Key::RightCtrl),
+    ("left_alt", Key::LeftAlt),
+    ("right_alt", Key::RightAlt),
+    ("left_shift", Key::LeftShift),
+    ("right_shift", Key::RightShift),
+    ("left_super", Key::LeftSuper),
+    ("right_super", Key::RightSuper),
+    ("caps_lock", Key::CapsLock),
+    ("scroll_lock", Key::ScrollLock),
+    ("pause", Key::Pause),
+    ("menu", Key::Menu),
+    ("insert", Key::Insert),
+    ("space", Key::Space),
+    ("tab", Key::Tab),
+    ("enter", Key::Enter),
+    ("backspace", Key::Backspace),
+    ("delete", Key::Delete),
+    ("home", Key::Home),
+    ("end", Key::End),
+    ("page_up", Key::PageUp),
+    ("page_down", Key::PageDown),
+    ("up", Key::Up),
+    ("down", Key::Down),
+    ("left", Key::Left),
+    ("right", Key::Right),
+    ("return", Key::Enter),
+    ("capslock", Key::CapsLock),
+    ("scrolllock", Key::ScrollLock),
+    ("altgr", Key::RightAlt),
+];
+
+/// One part of a hotkey: a specific key, or a modifier on either side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Part {
+    Ctrl,
+    Alt,
+    Shift,
+    Super,
+    Key(Key),
+}
+
+impl Part {
+    /// The physical keys that satisfy this part (a specific key is listed twice).
+    pub fn keys(self) -> [Key; 2] {
+        match self {
+            Self::Ctrl => [Key::LeftCtrl, Key::RightCtrl],
+            Self::Alt => [Key::LeftAlt, Key::RightAlt],
+            Self::Shift => [Key::LeftShift, Key::RightShift],
+            Self::Super => [Key::LeftSuper, Key::RightSuper],
+            Self::Key(key) => [key, key],
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        let (side, base) = match name.split_once('_') {
+            Some((side @ ("left" | "right"), base)) => (Some(side == "left"), base),
+            _ => (None, name),
+        };
+        let modifier = match base {
+            "ctrl" | "control" => Some(Self::Ctrl),
+            "alt" | "option" | "opt" => Some(Self::Alt),
+            "shift" => Some(Self::Shift),
+            "super" | "cmd" | "command" | "win" | "windows" | "meta" => Some(Self::Super),
+            _ => None,
+        };
+        if let Some(modifier) = modifier {
+            return Some(match side {
+                Some(left) => Self::Key(modifier.keys()[usize::from(!left)]),
+                None => modifier,
+            });
+        }
+        if let Some((_, key)) = KEY_NAMES.iter().find(|(n, _)| *n == name) {
+            return Some(Self::Key(*key));
+        }
+        match name.as_bytes() {
+            [c @ b'a'..=b'z'] => Some(Self::Key(Key::Letter(*c))),
+            [c @ b'0'..=b'9'] => Some(Self::Key(Key::Digit(c - b'0'))),
+            [b'f', ..] => name[1..]
+                .parse()
+                .ok()
+                .filter(|n| (1..=24).contains(n))
+                .map(|n| Self::Key(Key::F(n))),
+            _ => None,
         }
     }
 }
 
-const TRIGGER_NAMES: [(&str, Trigger); 15] = [
-    ("left_ctrl", Trigger::LeftCtrl),
-    ("right_ctrl", Trigger::RightCtrl),
-    ("left_alt", Trigger::LeftAlt),
-    ("right_alt", Trigger::RightAlt),
-    ("left_super", Trigger::LeftSuper),
-    ("right_super", Trigger::RightSuper),
-    ("caps_lock", Trigger::CapsLock),
-    ("scroll_lock", Trigger::ScrollLock),
-    ("pause", Trigger::Pause),
-    ("menu", Trigger::Menu),
-    // Names people know from their own keyboard.
-    ("left_option", Trigger::LeftAlt),
-    ("right_option", Trigger::RightAlt),
-    ("left_cmd", Trigger::LeftSuper),
-    ("right_cmd", Trigger::RightSuper),
-    ("right_win", Trigger::RightSuper),
-];
+impl std::fmt::Display for Part {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Ctrl => f.write_str("ctrl"),
+            Self::Alt => f.write_str("alt"),
+            Self::Shift => f.write_str("shift"),
+            Self::Super => f.write_str("super"),
+            Self::Key(Key::Letter(c)) => write!(f, "{}", char::from(c)),
+            Self::Key(Key::Digit(n)) => write!(f, "{n}"),
+            Self::Key(Key::F(n)) => write!(f, "f{n}"),
+            Self::Key(key) => {
+                let name = KEY_NAMES.iter().find(|(_, k)| *k == key);
+                f.write_str(name.map_or("?", |(n, _)| n))
+            }
+        }
+    }
+}
 
-impl FromStr for Trigger {
+const PARTS: usize = 4;
+
+/// What the user holds to talk: one to four parts, in any order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Hotkey {
+    /// Sorted, so that the order they were written in does not matter.
+    parts: [Option<Part>; PARTS],
+}
+
+impl Hotkey {
+    pub fn parts(self) -> impl Iterator<Item = Part> {
+        self.parts.into_iter().flatten()
+    }
+
+    /// Every physical key that can be part of this hotkey.
+    pub fn keys(self) -> impl Iterator<Item = Key> {
+        self.parts().flat_map(|p| {
+            let [a, b] = p.keys();
+            std::iter::once(a).chain((a != b).then_some(b))
+        })
+    }
+
+    /// True when a key that is not a modifier belongs to it.
+    pub fn has_plain_key(self) -> bool {
+        self.keys().any(|k| !k.is_modifier())
+    }
+
+    /// Says why this system cannot use it, if it cannot.
+    pub fn usable_here(self) -> Result<()> {
+        if cfg!(target_os = "macos")
+            && let Some(key) = self.keys().find(|k| {
+                matches!(
+                    k,
+                    Key::CapsLock | Key::ScrollLock | Key::Pause | Key::F(21..)
+                )
+            })
+        {
+            bail!(
+                "macOS cannot use {} in a hotkey. Choose another, for example: right_option",
+                Part::Key(key)
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Default for Hotkey {
+    fn default() -> Self {
+        // MacBooks have no right Control key.
+        let key = if cfg!(target_os = "macos") {
+            Key::RightAlt
+        } else {
+            Key::RightCtrl
+        };
+        Self {
+            parts: [Some(Part::Key(key)), None, None, None],
+        }
+    }
+}
+
+impl FromStr for Hotkey {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self> {
-        let name = s.trim().to_lowercase().replace(['-', ' '], "_");
-        if let Some((_, t)) = TRIGGER_NAMES.iter().find(|(n, _)| *n == name) {
-            return Ok(*t);
+        const EXAMPLE: &str = "for example: right_ctrl, f9 or ctrl+alt+space";
+        let mut parts: Vec<Part> = Vec::new();
+        for word in s.split('+') {
+            let name = word.trim().to_lowercase().replace(['-', ' '], "_");
+            if name == "esc" || name == "escape" {
+                bail!("Esc cancels a dictation, so it cannot be in the hotkey; {EXAMPLE}");
+            }
+            let part = Part::parse(&name)
+                .with_context(|| format!("unknown key '{}' in '{s}'; {EXAMPLE}", word.trim()))?;
+            // `ctrl+right_ctrl` asks for the same key twice too.
+            let overlaps = |a: Part, b: Part| a.keys().iter().any(|k| b.keys().contains(k));
+            let either = |p: Part| !matches!(p, Part::Key(_));
+            if parts
+                .iter()
+                .any(|&p| p == part || ((either(p) || either(part)) && overlaps(p, part)))
+            {
+                bail!("'{s}' names a key twice; {EXAMPLE}");
+            }
+            parts.push(part);
         }
-        if let Some(n) = name.strip_prefix('f').and_then(|n| n.parse().ok())
-            && (1..=24).contains(&n)
-        {
-            return Ok(Self::F(n));
+        if parts.len() > PARTS {
+            bail!("'{s}' has more than {PARTS} keys; {EXAMPLE}");
         }
-        let names: Vec<_> = TRIGGER_NAMES.iter().take(10).map(|(n, _)| *n).collect();
-        bail!("unknown key '{s}'. Use f1 to f24 or one of: {}", names.join(", "))
+        let guarded = parts.iter().any(|p| {
+            p.keys()[0].is_modifier() && !matches!(p.keys()[0], Key::LeftShift | Key::RightShift)
+        });
+        if !guarded && parts.iter().any(|p| p.keys()[0].is_typing()) {
+            bail!(
+                "'{s}' would get in the way of normal typing; add ctrl, alt or super, \
+                 for example: ctrl+alt+space"
+            );
+        }
+        parts.sort();
+        let mut sorted = [None; PARTS];
+        for (slot, part) in sorted.iter_mut().zip(parts) {
+            *slot = Some(part);
+        }
+        Ok(Self { parts: sorted })
     }
 }
 
-impl TryFrom<String> for Trigger {
+impl TryFrom<String> for Hotkey {
     type Error = anyhow::Error;
 
     fn try_from(s: String) -> Result<Self> {
@@ -249,21 +478,21 @@ impl TryFrom<String> for Trigger {
     }
 }
 
-impl From<Trigger> for String {
-    fn from(t: Trigger) -> Self {
-        t.to_string()
+impl From<Hotkey> for String {
+    fn from(h: Hotkey) -> Self {
+        h.to_string()
     }
 }
 
-impl std::fmt::Display for Trigger {
+impl std::fmt::Display for Hotkey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::F(n) => write!(f, "f{n}"),
-            other => {
-                let name = TRIGGER_NAMES.iter().find(|(_, t)| t == other);
-                f.write_str(name.map_or("?", |(n, _)| n))
+        for (i, part) in self.parts().enumerate() {
+            if i > 0 {
+                f.write_str("+")?;
             }
+            write!(f, "{part}")?;
         }
+        Ok(())
     }
 }
 
@@ -278,7 +507,10 @@ pub fn data_dir() -> PathBuf {
 }
 
 fn base_dir(variable: &str, system: Option<PathBuf>) -> PathBuf {
-    match std::env::var_os(format!("{}_{variable}", APP.to_uppercase().replace('-', "_"))) {
+    match std::env::var_os(format!(
+        "{}_{variable}",
+        APP.to_uppercase().replace('-', "_")
+    )) {
         Some(dir) if !dir.is_empty() => dir.into(),
         _ => system.unwrap_or_else(|| ".".into()).join(APP),
     }
@@ -345,7 +577,10 @@ impl Config {
                 Err(e) => reason.get_or_insert(e),
             };
         }
-        bail!("cannot set {name}: {}", reason.map_or_else(String::new, |e| e.message().to_string()))
+        bail!(
+            "cannot set {name}: {}",
+            reason.map_or_else(String::new, |e| e.message().to_string())
+        )
     }
 }
 
@@ -360,7 +595,10 @@ pub fn api_key(engine: EngineKind) -> Result<String> {
         return Ok(key.trim().to_string());
     }
     read_credentials()?.remove(engine.name()).with_context(|| {
-        format!("no API key for {0}. Run: {COMMAND} key set {0}", engine.name())
+        format!(
+            "no API key for {0}. Run: {COMMAND} key set {0}",
+            engine.name()
+        )
     })
 }
 
@@ -390,8 +628,9 @@ fn read_credentials() -> Result<BTreeMap<String, String>> {
     let path = credentials_path();
     match std::fs::read_to_string(&path) {
         // The parser's message would quote the line, and with it the key.
-        Ok(text) => toml::from_str(&text)
-            .map_err(|_| anyhow::anyhow!("{} is not valid", path.display())),
+        Ok(text) => {
+            toml::from_str(&text).map_err(|_| anyhow::anyhow!("{} is not valid", path.display()))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
     }
@@ -426,7 +665,10 @@ mod tests {
     fn default_settings_survive_a_round_trip() {
         let text = toml::to_string_pretty(&Config::default()).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), Config::default());
-        assert!(toml::from_str::<Config>("engin = \"local\"").is_err(), "typos must be reported");
+        assert!(
+            toml::from_str::<Config>("engin = \"local\"").is_err(),
+            "typos must be reported"
+        );
     }
 
     #[test]
@@ -446,7 +688,7 @@ mod tests {
         assert_eq!(c.vocabulary, ["Kubernetes"]);
         assert_eq!(c.overlay.scale, 1.5);
         assert!(!c.live);
-        assert_eq!(c.hotkey, Trigger::F(9));
+        assert_eq!(c.hotkey.to_string(), "f9");
         c.set("fallback", "none").unwrap();
         assert_eq!(c.fallback, None);
         let before = c.clone();
@@ -456,11 +698,54 @@ mod tests {
         assert_eq!(c, before);
     }
 
+    fn hotkey(s: &str) -> String {
+        s.parse::<Hotkey>().unwrap().to_string()
+    }
+
     #[test]
-    fn trigger_names() {
-        assert_eq!("Right Option".parse::<Trigger>().unwrap(), Trigger::RightAlt);
-        assert_eq!(Trigger::RightAlt.to_string(), "right_alt");
-        assert!("f25".parse::<Trigger>().is_err());
-        assert!("space".parse::<Trigger>().is_err());
+    fn hotkeys_have_one_canonical_form_that_parses_back() {
+        for (written, canonical) in [
+            ("Right Option", "right_alt"),
+            ("right_cmd", "right_super"),
+            ("right_win", "right_super"),
+            ("left_option", "left_alt"),
+            ("F9", "f9"),
+            ("super+ctrl", "ctrl+super"),
+            ("ctrl+win", "ctrl+super"),
+            ("Space + Option + Control", "ctrl+alt+space"),
+            ("cmd+shift+d", "shift+super+d"),
+            ("right-ctrl+7", "right_ctrl+7"),
+            ("left_ctrl+right_ctrl", "left_ctrl+right_ctrl"),
+            ("pause", "pause"),
+        ] {
+            assert_eq!(hotkey(written), canonical, "{written}");
+            assert_eq!(hotkey(canonical), canonical);
+        }
+    }
+
+    #[test]
+    fn hotkeys_that_cannot_work_are_refused_with_a_reason() {
+        for (written, reason) in [
+            ("", "unknown key"),
+            ("f25", "unknown key"),
+            ("hyper+a", "unknown key"),
+            ("ctrl+", "unknown key"),
+            ("ctrl+ctrl", "twice"),
+            ("ctrl+right_ctrl", "twice"),
+            ("a+a+ctrl", "twice"),
+            ("ctrl+alt+shift+super+d", "more than 4"),
+            ("a", "normal typing"),
+            ("7", "normal typing"),
+            ("space", "normal typing"),
+            ("shift+d", "normal typing"),
+            ("right_shift+space", "normal typing"),
+            ("enter", "normal typing"),
+            ("esc", "cancels"),
+            ("ctrl+escape", "cancels"),
+        ] {
+            let error = written.parse::<Hotkey>().unwrap_err().to_string();
+            assert!(error.contains(reason), "{written}: {error}");
+            assert!(error.contains("for example"), "{written}: {error}");
+        }
     }
 }

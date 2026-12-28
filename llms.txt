@@ -1,0 +1,18 @@
+# dictate-anything
+
+> Open-source push-to-talk voice dictation (speech to text) for Linux (X11 and Wayland), macOS and Windows. Hold a key, speak, and the text appears at your cursor. Offline models, or ElevenLabs, Soniox and OpenAI-compatible servers. Written in Rust, MIT licence. Command: `dictate`.
+
+## Docs
+
+- [Agent instructions](https://github.com/Furkan-Ses/dictate-anything/blob/main/AGENTS.md): install it for a user, step by step
+- [README](https://github.com/Furkan-Ses/dictate-anything/blob/main/README.md): overview, use, privacy
+- [Install](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/install.md): all systems, from source, uninstall
+- [Engines](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/engines.md): choosing one, API keys, offline models
+- [Languages](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/languages.md)
+- [Configuration](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/configuration.md): every setting and command
+- [Troubleshooting](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/troubleshooting.md)
+
+## Optional
+
+- [How it works](https://github.com/Furkan-Ses/dictate-anything/blob/main/docs/how-it-works.md)
+- [Contributing](https://github.com/Furkan-Ses/dictate-anything/blob/main/CONTRIBUTING.md)

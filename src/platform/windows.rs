@@ -18,42 +18,30 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use super::{Check, KeyEdge};
-use crate::config::{APP, COMMAND, Config, Trigger};
+use super::{Check, Chord, KeyEdge};
+use crate::config::{APP, COMMAND, Config, Hotkey, Key};
 use crate::ipc::{self, Request};
 
 /// Marks the key events this program makes, so the hook does not react to them.
 const OURS: usize = 0x6469_6374;
 /// Scan code of the left Ctrl that AltGr layouts invent in front of the right Alt.
 const ALTGR_CTRL: u32 = 0x21D;
+/// An unassigned key code. Pressed before Win or Alt is released, it keeps Windows from opening
+/// the Start menu or the window menu.
+const MASK: u16 = 0xE8;
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const MICROPHONE_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
 
-fn key_code(trigger: Trigger) -> VIRTUAL_KEY {
-    match trigger {
-        Trigger::LeftCtrl => VK_LCONTROL,
-        Trigger::RightCtrl => VK_RCONTROL,
-        Trigger::LeftAlt => VK_LMENU,
-        Trigger::RightAlt => VK_RMENU,
-        Trigger::LeftSuper => VK_LWIN,
-        Trigger::RightSuper => VK_RWIN,
-        Trigger::CapsLock => VK_CAPITAL,
-        Trigger::ScrollLock => VK_SCROLL,
-        Trigger::Pause => VK_PAUSE,
-        Trigger::Menu => VK_APPS,
-        Trigger::F(n) => VIRTUAL_KEY(VK_F1.0 + u16::from(n) - 1),
-    }
-}
-
+/// A key as Windows reports it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Key {
+struct Raw {
     vk: u16,
     scan: u16,
     extended: bool,
 }
 
-impl Key {
+impl Raw {
     fn input(self, up: bool) -> INPUT {
         let mut flags = KEYBD_EVENT_FLAGS(0);
         if self.extended {
@@ -63,6 +51,72 @@ impl Key {
             flags |= KEYEVENTF_KEYUP;
         }
         keyboard(VIRTUAL_KEY(self.vk), self.scan, flags)
+    }
+
+    /// Letters and digits are named by their place on the keyboard (the scan code), so the
+    /// layout does not move them. Events without a scan code fall back to the key code.
+    fn key(self) -> Key {
+        const ROWS: [(u16, &[u8]); 3] = [
+            (0x10, b"qwertyuiop"),
+            (0x1E, b"asdfghjkl"),
+            (0x2C, b"zxcvbnm"),
+        ];
+        if !self.extended && self.scan != 0 {
+            if (0x02..=0x0B).contains(&self.scan) {
+                return Key::Digit(((self.scan - 1) % 10) as u8);
+            }
+            for (first, letters) in ROWS {
+                if let Some(&c) = self
+                    .scan
+                    .checked_sub(first)
+                    .and_then(|i| letters.get(usize::from(i)))
+                {
+                    return Key::Letter(c);
+                }
+            }
+        }
+        let vk = VIRTUAL_KEY(self.vk);
+        match vk {
+            VK_LCONTROL => Key::LeftCtrl,
+            VK_RCONTROL => Key::RightCtrl,
+            VK_CONTROL if self.extended => Key::RightCtrl,
+            VK_CONTROL => Key::LeftCtrl,
+            VK_LMENU => Key::LeftAlt,
+            VK_RMENU => Key::RightAlt,
+            VK_MENU if self.extended => Key::RightAlt,
+            VK_MENU => Key::LeftAlt,
+            VK_LSHIFT => Key::LeftShift,
+            VK_RSHIFT => Key::RightShift,
+            // Right Shift has its own scan code and no extended flag.
+            VK_SHIFT if self.scan == 0x36 => Key::RightShift,
+            VK_SHIFT => Key::LeftShift,
+            VK_LWIN => Key::LeftSuper,
+            VK_RWIN => Key::RightSuper,
+            VK_CAPITAL => Key::CapsLock,
+            VK_SCROLL => Key::ScrollLock,
+            // Ctrl turns Pause into Cancel.
+            VK_PAUSE | VK_CANCEL => Key::Pause,
+            VK_APPS => Key::Menu,
+            VK_INSERT => Key::Insert,
+            VK_SPACE => Key::Space,
+            VK_TAB => Key::Tab,
+            VK_RETURN => Key::Enter,
+            VK_BACK => Key::Backspace,
+            VK_DELETE => Key::Delete,
+            VK_HOME => Key::Home,
+            VK_END => Key::End,
+            VK_PRIOR => Key::PageUp,
+            VK_NEXT => Key::PageDown,
+            VK_UP => Key::Up,
+            VK_DOWN => Key::Down,
+            VK_LEFT => Key::Left,
+            VK_RIGHT => Key::Right,
+            VK_ESCAPE => Key::Escape,
+            _ if (VK_F1.0..=VK_F24.0).contains(&vk.0) => Key::F((vk.0 - VK_F1.0 + 1) as u8),
+            _ if self.scan == 0 && (0x41..=0x5A).contains(&vk.0) => Key::Letter(vk.0 as u8 + 32),
+            _ if self.scan == 0 && (0x30..=0x39).contains(&vk.0) => Key::Digit(vk.0 as u8 - 0x30),
+            _ => Key::Other,
+        }
     }
 }
 
@@ -90,105 +144,89 @@ fn send_input(inputs: &[INPUT]) -> u32 {
 enum Action {
     Pass,
     Swallow,
-    /// Swallow the event and send these key-downs in its place, in this order.
-    Replace(Vec<Key>),
+    /// A Win or Alt release: swallow it and send the mask key and then this release.
+    Mask(Raw),
 }
 
 struct Watch {
-    trigger: u16,
-    /// Modifiers are kept from apps, so holding one does not turn text into shortcuts.
-    modifier: bool,
-    held: [bool; 256],
-    /// The app was told the trigger is down, because it became part of a shortcut.
-    passed: bool,
-    altgr: Option<Key>,
+    chord: Chord,
+    /// What each key that is down was pressed as, by virtual key code.
+    down: [Option<Key>; 256],
+    /// The hotkey completed and a Win or Alt of that press may still be down.
+    mask: bool,
+    /// The key being kept from apps, which Windows therefore does not know is down.
+    kept: Option<Key>,
 }
 
 impl Watch {
-    fn new(trigger: Trigger) -> Self {
-        let trigger_key = key_code(trigger);
+    fn new(hotkey: Hotkey) -> Self {
         Self {
-            trigger: trigger_key.0,
-            modifier: [
-                VK_LCONTROL,
-                VK_RCONTROL,
-                VK_LMENU,
-                VK_RMENU,
-                VK_LWIN,
-                VK_RWIN,
-            ]
-            .contains(&trigger_key),
-            held: [false; 256],
-            passed: false,
-            altgr: None,
+            chord: Chord::new(hotkey),
+            down: [None; 256],
+            mask: false,
+            kept: None,
         }
     }
 
-    fn handle(&mut self, mut key: Key, up: bool) -> (Option<KeyEdge>, Action) {
-        if u32::from(key.scan) == ALTGR_CTRL && key.vk != VK_RMENU.0 {
-            if self.trigger != VK_RMENU.0 {
-                return (None, Action::Pass);
+    /// `is_down` says whether Windows still sees a key as held. A release can be lost on the
+    /// lock screen or behind an administrator prompt.
+    fn handle(
+        &mut self,
+        raw: Raw,
+        up: bool,
+        is_down: impl Fn(u16) -> bool,
+        mut report: impl FnMut(KeyEdge),
+    ) -> Action {
+        // AltGr layouts invent a left Ctrl in front of the right Alt.
+        if u32::from(raw.scan) == ALTGR_CTRL && raw.vk != VK_RMENU.0 {
+            return Action::Pass;
+        }
+        for vk in 0..=255 {
+            if let Some(key) = self.down[usize::from(vk)]
+                && vk != raw.vk
+                && self.kept != Some(key)
+                && !is_down(vk)
+            {
+                self.down[usize::from(vk)] = None;
+                self.chord
+                    .event(key, false)
+                    .into_iter()
+                    .for_each(&mut report);
             }
-            self.altgr = Some(Key {
-                vk: VK_LCONTROL.0,
-                ..key
-            });
-            let action = if self.passed {
-                Action::Pass
-            } else {
-                Action::Swallow
-            };
-            return (None, action);
         }
-        if key.vk == VK_CONTROL.0 {
-            key.vk = if key.extended {
-                VK_RCONTROL.0
-            } else {
-                VK_LCONTROL.0
-            };
-        } else if key.vk == VK_MENU.0 {
-            key.vk = if key.extended { VK_RMENU.0 } else { VK_LMENU.0 };
-        }
-        let Some(held) = self.held.get_mut(usize::from(key.vk)) else {
-            return (None, Action::Pass);
+        let key = raw.key();
+        let Some(slot) = self.down.get_mut(usize::from(raw.vk)) else {
+            return Action::Pass;
         };
-        let repeat = *held && !up;
-        *held = !up;
+        let repeat = slot.is_some() && !up;
+        *slot = (!up).then_some(key);
 
-        if key.vk == self.trigger {
-            let action = if self.modifier && !self.passed {
-                Action::Swallow
-            } else {
-                Action::Pass
-            };
-            let edge = if up {
-                self.passed = false;
-                self.altgr = None;
-                Some(KeyEdge::TriggerUp)
-            } else {
-                (!repeat).then_some(KeyEdge::TriggerDown)
-            };
-            return (edge, action);
+        let edge = self.chord.event(key, !up);
+        let swallow = self.chord.swallows();
+        if swallow {
+            self.kept = (!up).then_some(key);
         }
-        if up || repeat {
-            return (None, Action::Pass);
+        if let Some(edge) = edge.filter(|_| !repeat) {
+            self.mask |= edge == KeyEdge::TriggerDown;
+            report(edge);
         }
-        let edge = if key.vk == VK_ESCAPE.0 {
-            KeyEdge::Escape
-        } else {
-            KeyEdge::OtherDown
+        let menu_key = |k: Key| {
+            matches!(
+                k,
+                Key::LeftSuper | Key::RightSuper | Key::LeftAlt | Key::RightAlt
+            )
         };
-        if self.modifier && self.held[usize::from(self.trigger)] && !self.passed {
-            self.passed = true;
-            let trigger = Key {
-                vk: self.trigger,
-                scan: 0,
-                extended: [VK_RCONTROL.0, VK_RMENU.0, VK_LWIN.0, VK_RWIN.0].contains(&self.trigger),
-            };
-            let keys = self.altgr.into_iter().chain([trigger, key]).collect();
-            return (Some(edge), Action::Replace(keys));
+        let action = if swallow {
+            Action::Swallow
+        } else if up && self.mask && menu_key(key) {
+            Action::Mask(raw)
+        } else {
+            Action::Pass
+        };
+        if !self.down.iter().flatten().any(|&k| menu_key(k)) && up {
+            self.mask = false;
         }
-        (Some(edge), Action::Pass)
+        action
     }
 }
 
@@ -202,7 +240,7 @@ unsafe extern "system" fn hook(code: i32, message: WPARAM, data: LPARAM) -> LRES
         let event = unsafe { *(data.0 as *const KBDLLHOOKSTRUCT) };
         if event.dwExtraInfo != OURS {
             let up = matches!(message.0 as u32, WM_KEYUP | WM_SYSKEYUP);
-            let key = Key {
+            let raw = Raw {
                 vk: event.vkCode as u16,
                 scan: event.scanCode as u16,
                 extended: event.flags.contains(LLKHF_EXTENDED),
@@ -210,17 +248,21 @@ unsafe extern "system" fn hook(code: i32, message: WPARAM, data: LPARAM) -> LRES
             // The borrow ends before SendInput, which calls this function again.
             let action = WATCH.with_borrow_mut(|watch| {
                 let (watch, keys) = watch.as_mut()?;
-                let (edge, action) = watch.handle(key, up);
-                if let Some(edge) = edge {
+                // SAFETY: reads the key state only.
+                let is_down = |vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+                Some(watch.handle(raw, up, is_down, |edge| {
                     let _ = keys.send(edge);
-                }
-                Some(action)
+                }))
             });
             match action {
                 Some(Action::Swallow) => return LRESULT(1),
-                Some(Action::Replace(keys)) => {
-                    let inputs: Vec<_> = keys.iter().map(|k| k.input(false)).collect();
-                    send_input(&inputs);
+                Some(Action::Mask(release)) => {
+                    let mask = Raw {
+                        vk: MASK,
+                        scan: 0,
+                        extended: false,
+                    };
+                    send_input(&[mask.input(false), mask.input(true), release.input(true)]);
                     return LRESULT(1);
                 }
                 Some(Action::Pass) | None => {}
@@ -239,10 +281,10 @@ fn install_hook() -> Result<HHOOK> {
 
 /// Reports the push-to-talk key from a background thread, whichever app is focused.
 /// Returns once the key is being watched, or the reason why it cannot be.
-pub fn watch_keys(trigger: Trigger, keys: UnboundedSender<KeyEdge>) -> Result<()> {
+pub fn watch_keys(hotkey: Hotkey, keys: UnboundedSender<KeyEdge>) -> Result<()> {
     let (installed_tx, installed) = std::sync::mpsc::channel();
     thread::Builder::new().name("keys".into()).spawn(move || {
-        WATCH.set(Some((Watch::new(trigger), keys)));
+        WATCH.set(Some((Watch::new(hotkey), keys)));
         let result = install_hook().map(drop);
         let failed = result.is_err();
         let _ = installed_tx.send(result);
@@ -278,11 +320,29 @@ fn close_own_console() {
 }
 
 /// Types into whatever has the focus. Used from one thread.
-pub struct Typist;
+pub struct Typist {
+    /// Keys that must be up before text can be typed.
+    modifiers: Vec<VIRTUAL_KEY>,
+}
 
 impl Typist {
-    pub fn new(_config: &Config) -> Result<Self> {
-        Ok(Self)
+    pub fn new(config: &Config) -> Result<Self> {
+        let mut modifiers = vec![
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_LMENU,
+            VK_RMENU,
+            VK_LWIN,
+            VK_RWIN,
+        ];
+        for key in config.hotkey.keys() {
+            match key {
+                Key::LeftShift => modifiers.push(VK_LSHIFT),
+                Key::RightShift => modifiers.push(VK_RSHIFT),
+                _ => {}
+            }
+        }
+        Ok(Self { modifiers })
     }
 
     /// Identifies the focused app, so typing can stop when the user moves to another one.
@@ -295,18 +355,10 @@ impl Typist {
 
     /// False while a key the user holds would turn the text into shortcuts.
     pub fn ready(&mut self) -> bool {
-        // A swallowed trigger does not count here, because apps never saw it.
-        [
-            VK_LCONTROL,
-            VK_RCONTROL,
-            VK_LMENU,
-            VK_RMENU,
-            VK_LWIN,
-            VK_RWIN,
-        ]
-        .iter()
-        // SAFETY: reads the key state only.
-        .all(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } >= 0)
+        self.modifiers
+            .iter()
+            // SAFETY: reads the key state only.
+            .all(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } >= 0)
     }
 
     pub fn type_text(&mut self, text: &str) -> Result<()> {
@@ -670,48 +722,87 @@ pub fn uninstall_service() -> Result<()> {
 mod tests {
     use super::*;
 
-    fn key(vk: VIRTUAL_KEY, scan: u32) -> Key {
-        Key {
+    fn raw(vk: VIRTUAL_KEY, scan: u16) -> Raw {
+        Raw {
             vk: vk.0,
-            scan: scan as u16,
+            scan,
             extended: false,
         }
     }
 
+    /// Plays one event, with every other key still held as far as Windows knows.
+    fn play(watch: &mut Watch, key: Raw, up: bool) -> (Vec<KeyEdge>, Action) {
+        let mut edges = Vec::new();
+        let action = watch.handle(key, up, |_| true, |e| edges.push(e));
+        (edges, action)
+    }
+
     #[test]
-    fn altgr_as_trigger_keeps_its_shortcuts() {
-        let mut watch = Watch::new(Trigger::RightAlt);
-        let ctrl = key(VK_LCONTROL, ALTGR_CTRL);
-        let alt = Key {
+    fn letters_and_digits_are_named_by_their_place() {
+        // The key left of W types "a" on a French keyboard.
+        assert_eq!(
+            raw(VIRTUAL_KEY(u16::from(b'A')), 0x10).key(),
+            Key::Letter(b'q')
+        );
+        assert_eq!(
+            raw(VIRTUAL_KEY(u16::from(b'M')), 0x32).key(),
+            Key::Letter(b'm')
+        );
+        assert_eq!(raw(VIRTUAL_KEY(u16::from(b'0')), 0x0B).key(), Key::Digit(0));
+        assert_eq!(
+            raw(VIRTUAL_KEY(u16::from(b'C')), 0).key(),
+            Key::Letter(b'c')
+        );
+        assert_eq!(raw(VK_F9, 0x43).key(), Key::F(9));
+    }
+
+    #[test]
+    fn the_fake_ctrl_of_altgr_is_not_a_ctrl_key() {
+        let mut watch = Watch::new("right_alt".parse().unwrap());
+        let ctrl = raw(VK_LCONTROL, ALTGR_CTRL as u16);
+        assert_eq!(play(&mut watch, ctrl, false), (vec![], Action::Pass));
+        let alt = Raw {
             extended: true,
-            ..key(VK_RMENU, 0x38)
+            ..raw(VK_RMENU, 0x38)
         };
-        let q = key(VIRTUAL_KEY(u16::from(b'Q')), 0x10);
-        assert_eq!(watch.handle(ctrl, false), (None, Action::Swallow));
         assert_eq!(
-            watch.handle(alt, false),
-            (Some(KeyEdge::TriggerDown), Action::Swallow)
+            play(&mut watch, alt, false),
+            (vec![KeyEdge::TriggerDown], Action::Pass)
         );
-        assert_eq!(watch.handle(alt, false), (None, Action::Swallow));
-        let replay = vec![ctrl, Key { scan: 0, ..alt }, q];
+        assert_eq!(play(&mut watch, alt, false), (vec![], Action::Pass));
         assert_eq!(
-            watch.handle(q, false),
-            (Some(KeyEdge::OtherDown), Action::Replace(replay))
-        );
-        assert_eq!(watch.handle(ctrl, true), (None, Action::Pass));
-        assert_eq!(
-            watch.handle(alt, true),
-            (Some(KeyEdge::TriggerUp), Action::Pass)
+            play(&mut watch, alt, true),
+            (vec![KeyEdge::TriggerUp], Action::Mask(alt))
         );
     }
 
     #[test]
-    fn altgr_is_not_the_left_ctrl_key() {
-        let mut watch = Watch::new(Trigger::LeftCtrl);
+    fn win_is_masked_even_when_ctrl_is_released_first() {
+        let mut watch = Watch::new("ctrl+win".parse().unwrap());
+        let ctrl = raw(VK_LCONTROL, 0x1D);
+        let win = Raw {
+            extended: true,
+            ..raw(VK_LWIN, 0x5B)
+        };
+        play(&mut watch, ctrl, false);
+        assert_eq!(play(&mut watch, win, false).0, [KeyEdge::TriggerDown]);
         assert_eq!(
-            watch.handle(key(VK_LCONTROL, ALTGR_CTRL), false),
-            (None, Action::Pass)
+            play(&mut watch, ctrl, true),
+            (vec![KeyEdge::TriggerUp], Action::Pass)
         );
+        assert_eq!(play(&mut watch, win, true), (vec![], Action::Mask(win)));
+        // The next Win press on its own is the user's.
+        play(&mut watch, win, false);
+        assert_eq!(play(&mut watch, win, true), (vec![], Action::Pass));
+    }
+
+    #[test]
+    fn a_lost_release_does_not_block_the_hotkey() {
+        let mut watch = Watch::new("right_ctrl".parse().unwrap());
+        play(&mut watch, raw(VK_LSHIFT, 0x2A), false);
+        let mut edges = Vec::new();
+        watch.handle(raw(VK_RCONTROL, 0x1D), false, |_| false, |e| edges.push(e));
+        assert_eq!(edges, [KeyEdge::TriggerDown]);
     }
 
     /// An edit box in a window of its own, in the foreground.
@@ -777,8 +868,8 @@ mod tests {
 
     /// Presses or releases a key the way another program would.
     fn foreign(vk: VIRTUAL_KEY, up: bool) {
-        let extended = vk == VK_RCONTROL;
-        let mut input = Key {
+        let extended = vk == VK_RCONTROL || vk == VK_LWIN;
+        let mut input = Raw {
             vk: vk.0,
             scan: 0,
             extended,
@@ -789,13 +880,23 @@ mod tests {
         pump(100);
     }
 
+    fn drain(edges: &mut tokio::sync::mpsc::UnboundedReceiver<KeyEdge>) -> Vec<KeyEdge> {
+        std::iter::from_fn(|| edges.try_recv().ok()).collect()
+    }
+
+    fn watch(hotkey: &str) -> tokio::sync::mpsc::UnboundedReceiver<KeyEdge> {
+        let (sender, edges) = tokio::sync::mpsc::unbounded_channel();
+        watch_keys(hotkey.parse().unwrap(), sender).unwrap();
+        edges
+    }
+
     #[test]
     #[ignore = "needs a desktop session and takes over the keyboard"]
     fn types_and_watches_on_a_real_desktop() {
         let text = "Merhaba dünya, 你好 👋 test";
         // A stuck system call would otherwise hang the run without a word.
         thread::spawn(|| {
-            thread::sleep(Duration::from_secs(60));
+            thread::sleep(Duration::from_secs(90));
             eprintln!("watchdog: stuck after the last step above");
             std::process::exit(3);
         });
@@ -821,9 +922,8 @@ mod tests {
         eprintln!("step: clipboard read");
         assert_eq!(clipboard(), "before");
 
-        let (sender, mut edges) = tokio::sync::mpsc::unbounded_channel();
         eprintln!("step: hook");
-        watch_keys(Trigger::RightCtrl, sender).unwrap();
+        let mut edges = watch("right_ctrl");
         eprintln!("step: select");
         // SAFETY: selects all text of our edit box (EM_SETSEL).
         unsafe { SendMessageW(window, 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1))) };
@@ -832,26 +932,20 @@ mod tests {
         foreign(VK_RCONTROL, false);
         foreign(VK_RCONTROL, false);
         assert!(
-            typist.ready(),
-            "the held trigger must stay hidden from apps"
+            !typist.ready(),
+            "a held Ctrl would turn text into shortcuts"
         );
         foreign(VK_RCONTROL, true);
         foreign(VK_RCONTROL, false);
         foreign(VIRTUAL_KEY(u16::from(b'C')), false);
-        assert!(!typist.ready(), "a shortcut must reach the app");
         foreign(VIRTUAL_KEY(u16::from(b'C')), true);
         foreign(VK_RCONTROL, true);
         eprintln!("step: escape");
         foreign(VK_ESCAPE, false);
         foreign(VK_ESCAPE, true);
-
-        let mut seen = Vec::new();
-        while let Ok(edge) = edges.try_recv() {
-            seen.push(edge);
-        }
         use KeyEdge::{Escape, OtherDown, TriggerDown, TriggerUp};
         assert_eq!(
-            seen,
+            drain(&mut edges),
             [
                 TriggerDown,
                 TriggerUp,
@@ -866,7 +960,57 @@ mod tests {
             format!("{text} "),
             "Right Ctrl + C did not copy"
         );
+
+        eprintln!("step: swallowed key");
+        let mut edges = watch("f9");
+        foreign(VK_F9, false);
+        // SAFETY: reads the key state only.
+        let f9_down = unsafe { GetAsyncKeyState(i32::from(VK_F9.0)) } < 0;
+        assert!(!f9_down, "F9 reached the system");
+        foreign(VK_F9, true);
+        assert_eq!(drain(&mut edges), [TriggerDown, TriggerUp]);
+
+        eprintln!("step: ctrl+win");
+        let mut edges = watch("ctrl+win");
+        // Control: a lone Win tap, to see that this desktop opens the Start menu at all.
+        foreign(VK_LWIN, false);
+        foreign(VK_LWIN, true);
+        pump(2000);
+        // SAFETY: only reads which window has the focus.
+        let opened = unsafe { GetForegroundWindow() } != window;
+        eprintln!("result: a lone Win tap opened the Start menu: {opened}");
+        foreign(VK_ESCAPE, false);
+        foreign(VK_ESCAPE, true);
+        pump(1000);
+        // SAFETY: our own window.
+        let _ = unsafe { SetForegroundWindow(window) };
+        pump(1000);
+        drain(&mut edges);
+        for win_first in [true, false] {
+            // SAFETY: only reads which window has the focus.
+            assert_eq!(unsafe { GetForegroundWindow() }, window, "no foreground");
+            foreign(VK_LCONTROL, false);
+            foreign(VK_LWIN, false);
+            let order = if win_first {
+                [VK_LWIN, VK_LCONTROL]
+            } else {
+                [VK_LCONTROL, VK_LWIN]
+            };
+            for key in order {
+                foreign(key, true);
+            }
+            pump(2000);
+            // SAFETY: only reads which window has the focus.
+            let now = unsafe { GetForegroundWindow() };
+            assert_eq!(
+                now, window,
+                "ctrl+win opened something (Win released first: {win_first})"
+            );
+            assert_eq!(drain(&mut edges), [TriggerDown, TriggerUp]);
+            eprintln!("result: ctrl+win released, Win first: {win_first}, focus stayed");
+        }
         assert!(typist.ready(), "a key stayed down");
+        eprintln!("step: checks");
         assert!(
             checks(&Config::default())
                 .iter()

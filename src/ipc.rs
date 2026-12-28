@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::config::{APP, COMMAND};
@@ -44,7 +44,10 @@ fn pipe_name() -> String {
 
 /// Sends a request to the running program. Fails if there is none.
 pub async fn send(request: Request) -> Result<String> {
-    let name = REQUESTS.iter().find(|(_, r)| *r == request).map_or("", |(n, _)| n);
+    let name = REQUESTS
+        .iter()
+        .find(|(_, r)| *r == request)
+        .map_or("", |(n, _)| n);
     let exchange = async {
         #[cfg(unix)]
         let stream = tokio::net::UnixStream::connect(socket_path()).await;
@@ -53,7 +56,10 @@ pub async fn send(request: Request) -> Result<String> {
         let mut stream = BufReader::new(stream.with_context(|| {
             format!("{APP} is not running. Start it with: {COMMAND} service install")
         })?);
-        stream.get_mut().write_all(format!("{name}\n").as_bytes()).await?;
+        stream
+            .get_mut()
+            .write_all(format!("{name}\n").as_bytes())
+            .await?;
         let mut answer = String::new();
         stream.read_line(&mut answer).await?;
         Ok(answer.trim().to_string())
@@ -108,7 +114,8 @@ pub async fn serve(calls: mpsc::UnboundedSender<Call>) -> Result<()> {
 async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, calls: mpsc::UnboundedSender<Call>) {
     let mut stream = BufReader::new(stream);
     let mut line = String::new();
-    let read = tokio::time::timeout(Duration::from_secs(2), stream.read_line(&mut line));
+    let mut start = (&mut stream).take(64);
+    let read = tokio::time::timeout(Duration::from_secs(2), start.read_line(&mut line));
     if !matches!(read.await, Ok(Ok(1..))) {
         return;
     }
@@ -121,6 +128,9 @@ async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, calls: mpsc::Unboun
         }
         None => "unknown request".into(),
     };
-    let _ = stream.get_mut().write_all(format!("{reply}\n").as_bytes()).await;
+    let _ = stream
+        .get_mut()
+        .write_all(format!("{reply}\n").as_bytes())
+        .await;
     let _ = stream.get_mut().shutdown().await;
 }

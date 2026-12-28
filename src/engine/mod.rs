@@ -6,11 +6,12 @@ pub mod local;
 pub mod models;
 pub mod openai;
 pub mod soniox;
+mod wire;
 
 use anyhow::Result;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::config::{Config, EngineKind};
+use crate::config::{COMMAND, Config, EngineKind};
 
 /// All engines receive 16 kHz mono samples. The sender is dropped when the recording ends.
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -48,10 +49,38 @@ pub async fn transcribe(
 
 /// Checks key, address and account of an engine without recording anything. Returns one line for
 /// `doctor`.
-pub async fn verify(engine: EngineKind, _config: &Config) -> Result<String> {
-    if let Some(variable) = engine.key_variable() {
-        crate::config::api_key(engine)?;
-        return Ok(format!("key found ({variable} or credentials file)"));
+pub async fn verify(engine: EngineKind, config: &Config) -> Result<String> {
+    match engine {
+        EngineKind::ElevenLabs => elevenlabs::verify(config).await,
+        EngineKind::Soniox => soniox::verify(config).await,
+        EngineKind::OpenAi => openai::verify(config).await,
+        EngineKind::Local if cfg!(not(feature = "local")) => {
+            anyhow::bail!("this build has no offline engine")
+        }
+        EngineKind::Local => {
+            let model = models::choose(config)?;
+            if !models::is_installed(model) {
+                anyhow::bail!(
+                    "model {0} is not installed. Run: {COMMAND} models download {0}",
+                    model.name
+                );
+            }
+            Ok(format!("model {} is installed", model.name))
+        }
     }
-    Ok("ready".into())
+}
+
+/// `next` as it has to be appended to `so_far`: with a space, except after Chinese or Japanese.
+fn joined(so_far: &str, next: &str) -> String {
+    let next = next.trim();
+    match so_far.chars().last() {
+        Some(last) if !next.is_empty() && !last.is_whitespace() && !is_unspaced(last) => {
+            format!(" {next}")
+        }
+        _ => next.to_string(),
+    }
+}
+
+fn is_unspaced(c: char) -> bool {
+    matches!(c, '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}')
 }

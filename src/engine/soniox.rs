@@ -1,13 +1,231 @@
-use anyhow::Result;
-use tokio::sync::mpsc::UnboundedSender;
+//! Soniox real-time speech-to-text over its WebSocket.
 
-use super::{Audio, Update};
-use crate::config::Config;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::{Audio, SAMPLE_RATE, Update, wire};
+use crate::config::{Config, EngineKind, api_key};
+
+const URL: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
+const MODELS: &str = "https://api.soniox.com/v1/models";
+const KIND: EngineKind = EngineKind::Soniox;
+/// How long to wait for the last words.
+const FINISH: Duration = Duration::from_secs(8);
+
+#[derive(Deserialize)]
+struct Token {
+    text: String,
+    #[serde(default)]
+    is_final: bool,
+}
+
+#[derive(Deserialize)]
+struct Response {
+    #[serde(default)]
+    tokens: Vec<Token>,
+    #[serde(default)]
+    finished: bool,
+    error_code: Option<u16>,
+    #[serde(default)]
+    error_message: String,
+}
 
 pub async fn transcribe(
-    _config: &Config,
-    _audio: Audio,
-    _updates: UnboundedSender<Update>,
+    config: &Config,
+    audio: Audio,
+    updates: UnboundedSender<Update>,
 ) -> Result<String> {
-    anyhow::bail!("not implemented")
+    transcribe_at(URL, &api_key(KIND)?, config, audio, updates).await
+}
+
+pub async fn verify(_config: &Config) -> Result<String> {
+    let bearer = format!("Bearer {}", api_key(KIND)?);
+    wire::check_key(KIND, MODELS, "authorization", &bearer).await
+}
+
+fn start_message(config: &Config) -> Message {
+    let mut start = json!({
+        "model": config.soniox.model,
+        "audio_format": "pcm_s16le",
+        "sample_rate": SAMPLE_RATE,
+        "num_channels": 1,
+        "enable_endpoint_detection": true,
+    });
+    if !config.languages.is_empty() {
+        start["language_hints"] = json!(config.languages);
+    }
+    if !config.vocabulary.is_empty() {
+        start["context"] = json!({ "terms": config.vocabulary });
+    }
+    Message::text(start.to_string())
+}
+
+fn bytes(samples: &[i16]) -> Message {
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    Message::binary(bytes)
+}
+
+async fn transcribe_at(
+    url: &str,
+    key: &str,
+    config: &Config,
+    mut audio: Audio,
+    updates: UnboundedSender<Update>,
+) -> Result<String> {
+    let lost = || anyhow!("soniox: the service closed the connection early. Try again");
+    // Audio recorded meanwhile waits in the channel.
+    let bearer = format!("Bearer {key}");
+    let socket = wire::connect(KIND, url, "authorization", &bearer).await?;
+    let (mut sink, mut stream) = socket.split();
+    sink.send(start_message(config)).await.map_err(|_| lost())?;
+    let (mut text, mut guess) = (String::new(), String::new());
+    let mut heard = false;
+    let mut deadline: Option<Instant> = None;
+    loop {
+        tokio::select! {
+            chunk = audio.recv(), if deadline.is_none() => {
+                let out = match chunk {
+                    Some(samples) if samples.is_empty() => vec![],
+                    Some(samples) => {
+                        heard = true;
+                        vec![bytes(&samples)]
+                    }
+                    None if !heard => break,
+                    None => {
+                        deadline = Some(Instant::now() + FINISH);
+                        // A little silence helps with the last word; the empty frame ends it.
+                        vec![bytes(&[0; SAMPLE_RATE as usize * 2 / 5]), Message::text("")]
+                    }
+                };
+                for m in out {
+                    // A failed send means the server is gone; what it said is read below.
+                    if sink.send(m).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            received = stream.next() => {
+                let response = match received {
+                    Some(Ok(Message::Text(t))) => serde_json::from_str::<Response>(&t)
+                        .map_err(|_| anyhow!("soniox: unreadable answer from the service"))?,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Err(lost()),
+                    Some(Ok(_)) => continue,
+                };
+                if let Some(code) = response.error_code {
+                    return Err(wire::refused(KIND, code, &response.error_message));
+                }
+                let mut update = Update {
+                    utterance_done: response.finished,
+                    ..Update::default()
+                };
+                for token in response.tokens {
+                    match token.text.as_str() {
+                        "<end>" | "<fin>" => update.utterance_done = true,
+                        t if token.is_final => update.confirmed.push_str(t),
+                        t => update.tentative.push_str(t),
+                    }
+                }
+                text.push_str(&update.confirmed);
+                guess.clone_from(&update.tentative);
+                let _ = updates.send(update);
+                if response.finished {
+                    break;
+                }
+            }
+            () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
+                if deadline.is_some() =>
+            {
+                bail!("soniox: the last words did not arrive. Check the network");
+            }
+        }
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+    Ok(text + &guess)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::engine::wire::mock;
+
+    async fn run(url: &str, samples: usize) -> (Result<String>, String) {
+        let (updates, seen) = mpsc::unbounded_channel();
+        let config = Config::default();
+        let result = transcribe_at(url, "k", &config, mock::audio(samples), updates).await;
+        (result, mock::shown(seen))
+    }
+
+    /// Reads up to the empty frame and returns how many audio bytes came.
+    async fn until_end(server: &mut mock::Server) -> usize {
+        let mut total = 0;
+        loop {
+            match mock::next(server).await {
+                Message::Binary(b) => total += b.len(),
+                Message::Text(t) if t.is_empty() => return total,
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn early_audio_survives_a_slow_connection() {
+        let url = mock::websocket(Duration::from_millis(200), |mut s| async move {
+            assert_eq!(until_end(&mut s).await, 2000 + 12800);
+            mock::send(
+                &mut s,
+                r#"{"tokens":[{"text":"Hi","is_final":true},{"text":" the","is_final":false}]}"#,
+            )
+            .await;
+            mock::send(
+                &mut s,
+                r#"{"tokens":[{"text":" there","is_final":true},{"text":"<end>","is_final":true}],"finished":true}"#,
+            )
+            .await;
+            mock::next(&mut s).await;
+        })
+        .await;
+        let (result, shown) = run(&url, 1000).await;
+        assert_eq!(result.unwrap(), "Hi there");
+        assert_eq!(shown, "Hi there");
+    }
+
+    #[tokio::test]
+    async fn errors_and_early_closing_are_explained() {
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            mock::send(
+                &mut s,
+                r#"{"error_code":401,"error_message":"Invalid API key."}"#,
+            )
+            .await;
+            mock::next(&mut s).await;
+        })
+        .await;
+        let error = run(&url, 100).await.0.unwrap_err().to_string();
+        assert!(error.contains("dictate key set soniox"), "{error}");
+
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            until_end(&mut s).await;
+        })
+        .await;
+        let error = run(&url, 100).await.0.unwrap_err().to_string();
+        assert!(error.contains("closed the connection early"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_recording_gives_empty_text() {
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            mock::next(&mut s).await;
+        })
+        .await;
+        assert_eq!(run(&url, 0).await.0.unwrap(), "");
+    }
 }
