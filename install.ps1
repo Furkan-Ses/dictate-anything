@@ -16,6 +16,11 @@ function Install-Dictate {
     $setup = @($args | Where-Object { $_ -ne '--' })
     $base = if ($env:DICTATE_BASE_URL) { $env:DICTATE_BASE_URL } else { 'https://github.com/Furkan-Ses/dictate-anything/releases' }
     $dir = if ($env:DICTATE_INSTALL_DIR) { $env:DICTATE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\dictate-anything' }
+    # Plain http only for a test server on this computer.
+    if ($base -match '@' -or $base -notmatch '^(https://|http://(127\.0\.0\.1|localhost)[:/])') { throw 'DICTATE_BASE_URL must start with https://' }
+    if ($env:DICTATE_VERSION -and $env:DICTATE_VERSION -notmatch '^[0-9A-Za-z.+-]+$') { throw 'DICTATE_VERSION is not a version number, for example 0.1.0' }
+    # A relative folder would end up as a relative entry in PATH.
+    $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dir)
     $url = if ($env:DICTATE_VERSION) { "$base/download/v$($env:DICTATE_VERSION -replace '^v', '')" } else { "$base/latest/download" }
     $target = 'x86_64-pc-windows-msvc'
 
