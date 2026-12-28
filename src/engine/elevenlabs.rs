@@ -12,7 +12,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Audio, SAMPLE_RATE, Update, joined, wire};
+use super::{Audio, MAX_TEXT, SAMPLE_RATE, Update, joined, wire};
 use crate::config::{COMMAND, Config, EngineKind, api_key};
 
 const BASE: &str = "wss://api.elevenlabs.io";
@@ -94,6 +94,7 @@ fn explain(kind: &str, detail: &str) -> anyhow::Error {
         "unaccepted_terms" => "accept the terms in your ElevenLabs account first".into(),
         _ => "the service reported an error. Try again in a moment".into(),
     };
+    let detail = wire::safe_detail(detail);
     anyhow!("elevenlabs: {what} ({kind}: {detail})")
 }
 
@@ -112,6 +113,7 @@ async fn transcribe_at(
     let (mut text, mut guess) = (String::new(), String::new());
     // Set once the last commit is out.
     let mut deadline: Option<Instant> = None;
+    let mut hard_deadline: Option<Instant> = None;
     loop {
         tokio::select! {
             chunk = audio.recv(), if deadline.is_none() => {
@@ -129,7 +131,9 @@ async fn transcribe_at(
                     }
                     pending.resize(pending.len().max(SHORTEST.saturating_sub(sent)).max(CHUNK), 0);
                     out.push(message(&pending, true));
-                    deadline = Some(Instant::now() + FINISH);
+                    let limit = Instant::now() + FINISH;
+                    deadline = Some(limit);
+                    hard_deadline = Some(limit);
                 }
                 for m in out {
                     // A failed send means the server is gone; what it said is read below.
@@ -149,7 +153,11 @@ async fn transcribe_at(
                 };
                 match event.message_type.as_str() {
                     "partial_transcript" => {
-                        guess = joined(&text, &event.text);
+                        let next_guess = joined(&text, &event.text);
+                        if text.len().saturating_add(next_guess.len()) > MAX_TEXT {
+                            bail!("elevenlabs: the answer is too long");
+                        }
+                        guess = next_guess;
                         let _ = updates.send(Update {
                             tentative: guess.clone(),
                             ..Update::default()
@@ -157,6 +165,9 @@ async fn transcribe_at(
                     }
                     "committed_transcript" => {
                         let part = joined(&text, &event.text);
+                        if text.len().saturating_add(part.len()) > MAX_TEXT {
+                            bail!("elevenlabs: the answer is too long");
+                        }
                         text.push_str(&part);
                         guess.clear();
                         let _ = updates.send(Update {
@@ -164,8 +175,8 @@ async fn transcribe_at(
                             utterance_done: true,
                             ..Update::default()
                         });
-                        if deadline.is_some() {
-                            deadline = Some(Instant::now() + SETTLE);
+                        if let Some(hard) = hard_deadline {
+                            deadline = Some((Instant::now() + SETTLE).min(hard));
                         }
                     }
                     // Nothing was left to commit.
@@ -300,5 +311,34 @@ mod tests {
             url.contains("language_code=tr&no_verbatim=true&keyterms=Ko+Li"),
             "{url}"
         );
+    }
+
+    #[test]
+    fn explain_bounds_and_sanitizes_server_error_detail() {
+        let msg = explain("error", &format!("\x1b[31m{}\r\n", "x".repeat(1000))).to_string();
+        assert!(msg.len() < 400, "unbounded error length: {}", msg.len());
+        assert!(
+            !msg.chars().any(char::is_control),
+            "control chars in error: {msg:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_transcript_is_rejected() {
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            let chunk = format!(
+                r#"{{"message_type":"committed_transcript","text":"{}"}}"#,
+                "w".repeat(64 * 1024)
+            );
+            for _ in 0..20 {
+                if s.send(Message::text(chunk.clone())).await.is_err() {
+                    return;
+                }
+            }
+            while s.next().await.is_some() {}
+        })
+        .await;
+        let err = run(&url, 100).await.0.unwrap_err().to_string();
+        assert!(err.contains("too long"), "{err}");
     }
 }

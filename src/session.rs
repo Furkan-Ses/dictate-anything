@@ -375,9 +375,17 @@ pub async fn transcribe_recording(
     }
     drop(tx);
     let patience = Duration::from_secs(60 + samples.len() as u64 / u64::from(SAMPLE_RATE));
-    tokio::time::timeout(patience, engine::transcribe(engine, config, audio, updates))
+    transcribe_with(patience, engine::transcribe(engine, config, audio, updates)).await
+}
+
+async fn transcribe_with<F>(patience: Duration, work: F) -> Result<String>
+where
+    F: std::future::Future<Output = Result<String>>,
+{
+    let text = tokio::time::timeout(patience, work)
         .await
-        .map_err(|_| anyhow!("no answer for {} s", patience.as_secs()))?
+        .map_err(|_| anyhow!("no answer for {} s", patience.as_secs()))??;
+    Ok(printable(&text))
 }
 
 pub fn last_failed_path() -> std::path::PathBuf {
@@ -385,9 +393,11 @@ pub fn last_failed_path() -> std::path::PathBuf {
 }
 
 fn keep_failed(samples: &[i16]) -> Result<()> {
-    std::fs::create_dir_all(data_dir())?;
-    std::fs::write(last_failed_path(), audio::write_wav(samples))?;
-    Ok(())
+    keep_failed_at(&last_failed_path(), samples)
+}
+
+fn keep_failed_at(path: &std::path::Path, samples: &[i16]) -> Result<()> {
+    crate::config::write_private_bytes(path, &audio::write_wav(samples))
 }
 
 #[derive(Debug, Default)]
@@ -421,9 +431,14 @@ impl Keyboard for Typist {
 
 /// The text comes from a model or a server. A line break or an escape code in it could send a
 /// message or run a command in the focused app, so only visible characters get through.
-fn printable(text: &str) -> String {
+pub fn printable(text: &str) -> String {
     text.chars()
-        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{e0000}'..='\u{e007f}'
+            )
+        })
         .map(|c| match c {
             '\u{2028}' | '\u{2029}' => ' ',
             c if c.is_control() => ' ',
@@ -456,8 +471,13 @@ fn type_text(
             out.problem = Some("you moved to another app".into());
             return;
         }
+        let text = printable(waiting);
+        if text.is_empty() {
+            waiting.clear();
+            return;
+        }
         app = app.take().or(focused);
-        match keyboard(&printable(waiting)) {
+        match keyboard(&text) {
             Ok(()) => {
                 out.any = true;
                 waiting.clear();
@@ -601,6 +621,78 @@ mod tests {
     fn text_from_outside_cannot_press_enter_or_send_escape_codes() {
         assert_eq!(printable("ls\r\nrm\u{1b}[201~\tx"), "ls  rm [201~ x");
         assert_eq!(printable("a\u{202e}b\u{2028}c"), "ab c");
+        assert_eq!(printable("hi\u{e0041}\u{e0042}!"), "hi!");
         assert_eq!(printable("İğne, 你好 👋🏽 נ"), "İğne, 你好 👋🏽 נ");
+    }
+
+    #[test]
+    fn empty_after_sanitizing_does_not_type() {
+        let mut fake = Fake {
+            app: "editor",
+            ready: true,
+            typed: vec![],
+            clipboard: String::new(),
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (full_tx, full_rx) = oneshot::channel();
+        drop(tx);
+        full_tx.send(Some("\u{202e}\u{e0041}".into())).unwrap();
+        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(false), false);
+        assert!(fake.typed.is_empty() && !typed.any);
+    }
+
+    #[tokio::test]
+    async fn transcribe_with_sanitizes_untrusted_engine_output() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            while !req.ends_with(b"--\r\n") {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            let body = r#"{"text":"ok\u001b]52;c;YQ==\u0007\r\nrm"}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(reply.as_bytes()).await;
+        });
+        let (tx, audio) = mpsc::unbounded_channel();
+        tx.send(vec![7; 160]).unwrap();
+        drop(tx);
+        let text = transcribe_with(
+            Duration::from_secs(5),
+            crate::engine::openai::transcribe_at(&url, "k", &Config::default(), audio),
+        )
+        .await
+        .unwrap();
+        assert!(!text.chars().any(char::is_control), "{text:?}");
+        assert_eq!(text, "ok ]52;c;YQ==   rm");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keep_failed_writes_private_recording() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("data");
+        let path = dir.join("last-failed.wav");
+        keep_failed_at(&path, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }

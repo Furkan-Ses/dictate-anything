@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail};
 use reqwest::multipart::{Form, Part};
 
-use super::{Audio, wire};
+use super::{Audio, MAX_TEXT, wire};
 use crate::config::{Config, EngineKind, api_key};
 
 const KIND: EngineKind = EngineKind::OpenAi;
@@ -16,9 +16,46 @@ pub async fn transcribe(config: &Config, audio: Audio) -> Result<String> {
 }
 
 pub async fn verify(config: &Config) -> Result<String> {
-    let url = format!("{}/models", config.openai.url.trim_end_matches('/'));
+    let url = endpoint(&config.openai.url, "models")?;
     let bearer = format!("Bearer {}", api_key(KIND)?);
     wire::check_key(KIND, &url, "authorization", &bearer).await
+}
+
+fn is_loopback(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let ip = host.trim_start_matches('[').trim_end_matches(']');
+    ip.parse::<std::net::IpAddr>()
+        .is_ok_and(|addr| addr.is_loopback())
+}
+
+/// Checks `openai.url` before sending API keys or audio, requiring HTTPS except on loopback.
+fn endpoint(base: &str, suffix: &str) -> Result<String> {
+    let parsed = reqwest::Url::parse(base)
+        .with_context(|| format!("openai: invalid openai.url '{base}'. Check the settings"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("openai: openai.url must not contain credentials. Use: dictate key set openai");
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        bail!("openai: openai.url must not have a query or fragment. Check the settings");
+    }
+    match parsed.scheme() {
+        "https" => {}
+        "http" if is_loopback(&parsed) => {}
+        "http" => bail!(
+            "openai: openai.url must use https:// so your API key and voice stay private \
+             (http:// is allowed only for localhost)"
+        ),
+        other => bail!("openai: unsupported address scheme '{other}' in openai.url"),
+    }
+    if parsed.host_str().is_none() {
+        bail!("openai: openai.url has no host. Check the settings");
+    }
+    Ok(format!("{}/{suffix}", base.trim_end_matches('/')))
 }
 
 fn form(config: &Config, wav: Vec<u8>) -> Form {
@@ -35,7 +72,14 @@ fn form(config: &Config, wav: Vec<u8>) -> Form {
     form
 }
 
-async fn transcribe_at(base: &str, key: &str, config: &Config, mut audio: Audio) -> Result<String> {
+pub(crate) async fn transcribe_at(
+    base: &str,
+    key: &str,
+    config: &Config,
+    mut audio: Audio,
+) -> Result<String> {
+    let url = endpoint(base, "audio/transcriptions")?;
+    let auth = wire::sensitive_header(KIND, &format!("Bearer {key}"))?;
     let mut samples = Vec::new();
     while let Some(chunk) = audio.recv().await {
         samples.extend(chunk);
@@ -50,13 +94,12 @@ async fn transcribe_at(base: &str, key: &str, config: &Config, mut audio: Audio)
              parts, or use the offline engine: dictate config set engine local"
         );
     }
-    let url = format!("{}/audio/transcriptions", base.trim_end_matches('/'));
     let client = wire::http()?;
     let mut retried = false;
     loop {
         let sent = client
             .post(&url)
-            .bearer_auth(key)
+            .header("authorization", auth.clone())
             .multipart(form(config, wav.clone()))
             .send()
             .await;
@@ -71,13 +114,11 @@ async fn transcribe_at(base: &str, key: &str, config: &Config, mut audio: Audio)
         let response =
             sent.with_context(|| format!("openai: cannot reach {base}. Check the network"))?;
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .context("openai: the answer broke off. Check the network")?;
         if !status.is_success() {
+            let body = wire::read_error_body(response).await;
             return Err(wire::refused(KIND, status.as_u16(), &body));
         }
+        let body = wire::read_body(KIND, response, MAX_TEXT).await?;
         let value: serde_json::Value = serde_json::from_str(&body)
             .context("openai: unreadable answer. Check openai.url in the settings")?;
         let text = value["text"]
@@ -151,5 +192,52 @@ mod tests {
     #[tokio::test]
     async fn an_empty_recording_is_not_sent() {
         assert_eq!(run("http://127.0.0.1:9/v1", 0).await.unwrap(), "");
+    }
+
+    #[test]
+    fn plain_http_is_allowed_only_for_loopback() {
+        assert!(endpoint("https://api.groq.com/openai/v1", "models").is_ok());
+        assert!(endpoint("http://127.0.0.1:8000/v1", "models").is_ok());
+        assert!(endpoint("http://localhost:8000/v1", "models").is_ok());
+        assert!(endpoint("http://[::1]:8000/v1", "models").is_ok());
+
+        for bad in [
+            "http://example.com/v1",
+            "http://192.168.1.10:8000/v1",
+            "http://127.0.0.1.example.com/v1",
+            "ftp://example.com/v1",
+            "https://user:pass@example.com/v1",
+            "https://example.com/v1?x=1",
+            "https://example.com/v1#frag",
+        ] {
+            assert!(endpoint(bad, "models").is_err(), "{bad} must be rejected");
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_response_body_is_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"--\r\n") {
+                let mut buffer = [0; 4096];
+                let n = socket.read(&mut buffer).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend(&buffer[..n]);
+            }
+            let huge = format!(r#"{{"text":"{}"}}"#, "a".repeat(MAX_TEXT + 1024));
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+                huge.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+            let _ = socket.write_all(huge.as_bytes()).await;
+        });
+        let err = run(&url, 100).await.unwrap_err().to_string();
+        assert!(err.contains("too long"), "{err}");
     }
 }

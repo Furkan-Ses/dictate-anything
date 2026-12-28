@@ -47,6 +47,8 @@ macro_rules! release {
 /// Needed by every model to find speech; fetched along with the first one.
 const VAD_URL: &str = release!("silero_vad.onnx");
 const VAD_SHA256: &str = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6";
+const VAD_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const MODEL_SIZE_MARGIN_MB: u64 = 64;
 
 pub const MODELS: &[Model] = &[
     Model {
@@ -130,18 +132,29 @@ pub fn is_installed(model: &Model) -> bool {
 
 /// Downloads, checks and unpacks a model. `progress` receives bytes done and bytes in total.
 pub async fn download(model: &Model, mut progress: impl FnMut(u64, u64)) -> Result<()> {
+    crate::config::create_private_dir(&data_dir())?;
     let dir = models_dir();
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let client = client(true)?;
     if !vad_path().is_file() {
         let part = dir.join("silero_vad.part");
-        fetch(&client, VAD_URL, VAD_SHA256, &part, |_, _| {}).await?;
+        fetch(
+            &client,
+            VAD_URL,
+            VAD_SHA256,
+            VAD_MAX_BYTES,
+            &part,
+            |_, _| {},
+        )
+        .await?;
         std::fs::rename(&part, vad_path()).context("cannot store the speech detector")?;
     }
+    let max_bytes = (u64::from(model.download_mb) + MODEL_SIZE_MARGIN_MB) * 1024 * 1024;
     install(
         &client,
         model.url,
         model.sha256,
+        max_bytes,
         &dir,
         model.name,
         &mut progress,
@@ -172,21 +185,23 @@ async fn install(
     client: &reqwest::Client,
     url: &str,
     sha256: &str,
+    max_bytes: u64,
     dir: &Path,
     name: &str,
     progress: &mut impl FnMut(u64, u64),
 ) -> Result<()> {
     let part = dir.join(format!("{name}.part"));
-    fetch(client, url, sha256, &part, progress).await?;
+    fetch(client, url, sha256, max_bytes, &part, progress).await?;
     let (archive, temp, target) = (
         part.clone(),
         dir.join(format!("{name}.tmp")),
         dir.join(name),
     );
+    let max_unpacked = max_bytes.saturating_mul(8);
     let unpacked = tokio::task::spawn_blocking(move || {
         // Left over from a run that was killed.
         let _ = std::fs::remove_dir_all(&temp);
-        let done = unpack(&archive, &temp, &target);
+        let done = unpack(&archive, &temp, &target, max_unpacked);
         let _ = std::fs::remove_dir_all(&temp);
         done
     })
@@ -208,6 +223,7 @@ async fn fetch(
     client: &reqwest::Client,
     url: &str,
     sha256: &str,
+    max_bytes: u64,
     part: &Path,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<()> {
@@ -219,21 +235,35 @@ async fn fetch(
         .and_then(reqwest::Response::error_for_status)
         .with_context(|| format!("cannot download. {retry}"))?;
     let total = response.content_length().unwrap_or(0);
+    if total > max_bytes {
+        bail!("the download is larger than expected ({total} bytes). {retry}");
+    }
     let mut file = std::fs::File::create(part).map_err(|e| full_disk(e, part))?;
     let mut hash = Sha256::new();
-    let mut done = 0;
-    loop {
-        let chunk = response
-            .chunk()
-            .await
-            .with_context(|| format!("the download broke off. {retry}"))?;
-        let Some(chunk) = chunk else { break };
-        file.write_all(&chunk).map_err(|e| full_disk(e, part))?;
-        hash.update(&chunk);
-        done += chunk.len() as u64;
-        progress(done, total);
+    let mut done = 0u64;
+    let stream_result: Result<()> = async {
+        loop {
+            let chunk = response
+                .chunk()
+                .await
+                .with_context(|| format!("the download broke off. {retry}"))?;
+            let Some(chunk) = chunk else { break };
+            done = done
+                .checked_add(chunk.len() as u64)
+                .filter(|&n| n <= max_bytes)
+                .ok_or_else(|| anyhow!("the download is larger than expected. {retry}"))?;
+            file.write_all(&chunk).map_err(|e| full_disk(e, part))?;
+            hash.update(&chunk);
+            progress(done, total);
+        }
+        file.sync_all().map_err(|e| full_disk(e, part))?;
+        Ok(())
     }
-    file.sync_all().map_err(|e| full_disk(e, part))?;
+    .await;
+    if let Err(e) = stream_result {
+        let _ = std::fs::remove_file(part);
+        return Err(e);
+    }
     let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if got != sha256 {
         let _ = std::fs::remove_file(part);
@@ -254,9 +284,12 @@ fn wanted(path: &Path) -> bool {
 }
 
 /// Unpacks into `temp`, then moves the archive's one folder to `target` in a single step.
-fn unpack(archive: &Path, temp: &Path, target: &Path) -> Result<()> {
+fn unpack(archive: &Path, temp: &Path, target: &Path, max_unpacked: u64) -> Result<()> {
+    use std::io::Read;
+
     let file = std::fs::File::open(archive).context("cannot open the downloaded file")?;
-    let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(file));
+    let decoder = bzip2::read::BzDecoder::new(file).take(max_unpacked);
+    let mut tar = tar::Archive::new(decoder);
     std::fs::create_dir_all(temp).map_err(|e| full_disk(e, temp))?;
     for entry in tar.entries().context("the archive cannot be read")? {
         let mut entry = entry.context("the archive cannot be read")?;
@@ -332,7 +365,16 @@ mod tests {
 
     async fn run(body: Vec<u8>, length: usize, sha: &str, dir: &Path) -> Result<()> {
         let url = serve(body, length).await;
-        install(&client(false)?, &url, sha, dir, "m", &mut |_, _| {}).await
+        install(
+            &client(false)?,
+            &url,
+            sha,
+            1024 * 1024,
+            dir,
+            "m",
+            &mut |_, _| {},
+        )
+        .await
     }
 
     #[tokio::test]
@@ -378,5 +420,59 @@ mod tests {
         assert_eq!(pick(&["ja", "en"]), "sense-voice");
         assert_eq!(pick(&["tr", "en"]), "whisper-turbo");
         assert_eq!(pick(&[]), "whisper-turbo");
+    }
+
+    #[tokio::test]
+    async fn oversized_download_is_rejected_and_part_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = vec![b'x'; 2048];
+        let url = serve(body.clone(), body.len()).await;
+        let part = dir.path().join("m.part");
+        let err = fetch(
+            &client(false).unwrap(),
+            &url,
+            &hex(&body),
+            1024,
+            &part,
+            |_, _| {},
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("larger than expected"), "{err}");
+        assert!(!part.exists(), "partial file must not remain on disk");
+    }
+
+    #[tokio::test]
+    async fn symlinks_hardlinks_and_absolute_paths_are_rejected() {
+        let build_link = |kind: tar::EntryType, name: &str, target: &str| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(0);
+            header.set_mode(0o644);
+            let mut tar = tar::Builder::new(bzip2::write::BzEncoder::new(
+                Vec::new(),
+                bzip2::Compression::fast(),
+            ));
+            tar.append_link(&mut header, name, target).unwrap();
+            tar.into_inner().unwrap().finish().unwrap()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+
+        let symlink = build_link(tar::EntryType::Symlink, "top/link", "/etc/passwd");
+        let hardlink = build_link(tar::EntryType::Link, "top/hard", "top/other");
+        let absolute = archive("/tmp/dictate-escaped");
+
+        for bad in [symlink, hardlink, absolute] {
+            let err = run(bad.clone(), bad.len(), &hex(&bad), &models)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("unsafe"), "{err}");
+            assert!(!models.join("m").exists());
+        }
     }
 }
