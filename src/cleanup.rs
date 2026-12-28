@@ -45,11 +45,6 @@ fn system_prompt(vocabulary: &[String]) -> String {
     format!("{SYSTEM_PROMPT}\nPreferred spellings: {}", terms.join(", "))
 }
 
-fn max_tokens(transcript: &str) -> u32 {
-    // Allow roughly 1 token per character (covers CJK as well as Latin scripts) plus slack.
-    (transcript.chars().count().saturating_add(128)).clamp(128, 8192) as u32
-}
-
 /// Removes a leading `<think>...</think>` block emitted by reasoning models.
 fn strip_think(text: &str) -> String {
     let trimmed = text.trim_start();
@@ -104,7 +99,8 @@ fn tokens(text: &str) -> Vec<String> {
 /// spelling fixes while catching chatty replies), and novel words (not in `raw` or `vocabulary`,
 /// ignoring pure digits so "three thirty" -> "3:30" passes) must stay within `25% + 1` of the
 /// output words; for transcripts of 3+ words, an answer sharing zero non-digit words is rejected
-/// so one-word answers to questions ("Paris.") do not slip through.
+/// so one-word answers to questions ("Paris.") do not slip through. From 8 words on, at least half
+/// of them must remain: corrections and fillers take less, a summary takes more.
 fn check_answer(raw: &str, candidate: &str, vocabulary: &[String]) -> Result<()> {
     let cleaned = candidate.trim();
     if cleaned.is_empty() {
@@ -123,6 +119,9 @@ fn check_answer(raw: &str, candidate: &str, vocabulary: &[String]) -> Result<()>
             bail!("clean-up returned no words");
         }
         return Ok(());
+    }
+    if raw_tokens.len() >= 8 && out_tokens.len() * 2 < raw_tokens.len() {
+        bail!("clean-up answer left out too much of what you said");
     }
     let mut known: HashSet<String> = raw_tokens.iter().cloned().collect();
     for term in vocabulary {
@@ -154,7 +153,11 @@ fn check_answer(raw: &str, candidate: &str, vocabulary: &[String]) -> Result<()>
 fn parse_response(body: &str) -> Result<String> {
     let value: serde_json::Value = serde_json::from_str(body)
         .context("cleanup: unreadable answer. Check cleanup.url in the settings")?;
-    let content = value["choices"][0]["message"]["content"]
+    let choice = &value["choices"][0];
+    if choice["finish_reason"] == "length" {
+        bail!("cleanup: the answer was cut off");
+    }
+    let content = choice["message"]["content"]
         .as_str()
         .context("cleanup: the answer has no text. Check cleanup.url and cleanup.model")?;
     Ok(strip_think(content))
@@ -220,10 +223,10 @@ pub(crate) async fn clean_at(
         None => None,
     };
     let user_content = json!({ "transcript": raw }).to_string();
-    let payload = json!({
+    // No token limit is sent: servers disagree on its name, and time and size are bounded here.
+    let mut payload = json!({
         "model": model,
         "temperature": 0,
-        "max_tokens": max_tokens(raw),
         "messages": [
             { "role": "system", "content": system_prompt(vocabulary) },
             { "role": "user", "content": user_content }
@@ -232,18 +235,24 @@ pub(crate) async fn clean_at(
     let client = wire::http()?;
     let secret = key.unwrap_or("");
     let work = async {
-        let mut req = client.post(&url).json(&payload);
-        if let Some(auth) = auth {
-            req = req.header("authorization", auth);
-        }
-        let response = req.send().await.map_err(|e| {
-            if e.is_timeout() {
-                anyhow!("cleanup timed out after {} s", timeout.as_secs())
-            } else {
-                anyhow::Error::new(e)
-                    .context(format!("cleanup: cannot reach {base}. Check the network"))
+        let send = async |payload: &serde_json::Value| {
+            let mut req = client.post(&url).json(payload);
+            if let Some(auth) = &auth {
+                req = req.header("authorization", auth.clone());
             }
-        })?;
+            req.send()
+                .await
+                .with_context(|| format!("cleanup: cannot reach {base}. Check the network"))
+        };
+        let mut response = send(&payload).await?;
+        if response.status() == 400 {
+            // Some models accept only their own temperature.
+            payload
+                .as_object_mut()
+                .context("not an object")?
+                .remove("temperature");
+            response = send(&payload).await?;
+        }
         let status = response.status();
         if !status.is_success() {
             let body = wire::read_error_body(response).await;
@@ -272,11 +281,23 @@ mod tests {
         body: String,
         delay: Duration,
     ) -> (String, tokio::sync::oneshot::Receiver<String>) {
+        serve(vec![(status, body)], delay).await
+    }
+
+    /// Answers one request after another; hands out the last one.
+    async fn serve(
+        replies: Vec<(u16, String)>,
+        delay: Duration,
+    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let (req_tx, req_rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            if let Ok((mut socket, _)) = listener.accept().await {
+            let mut last = String::new();
+            for (status, body) in replies {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
                 let mut content_len = 0usize;
@@ -306,7 +327,7 @@ mod tests {
                         break;
                     }
                 }
-                let _ = req_tx.send(String::from_utf8_lossy(&buf).into_owned());
+                last = String::from_utf8_lossy(&buf).into_owned();
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
@@ -316,6 +337,7 @@ mod tests {
                 );
                 let _ = socket.write_all(reply.as_bytes()).await;
             }
+            let _ = req_tx.send(last);
         });
         (url, req_rx)
     }
@@ -374,6 +396,10 @@ mod tests {
                 "Here is the cleaned transcript: I went to the store.",
             ),
             (
+                "Tomorrow we meet at noon in the old office and Anna brings the plans",
+                "Tomorrow we meet at noon.",
+            ),
+            (
                 "Write a poem about cats",
                 "Soft paws tread upon the silent floor, whiskers twitching by the sunlit door.",
             ),
@@ -414,7 +440,6 @@ mod tests {
             serde_json::from_str(raw_req.split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(body_json["model"], "qwen3");
         assert_eq!(body_json["temperature"], 0);
-        assert!(body_json["max_tokens"].as_u64().unwrap() >= 128);
         assert!(
             body_json["messages"][0]["content"]
                 .as_str()
@@ -462,6 +487,25 @@ mod tests {
         assert!(!err.contains(key), "key leaked: {err}");
         assert!(err.contains("dictate key set cleanup"), "{err}");
         assert!(err.contains("[redacted]"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_model_with_its_own_temperature_works_and_a_cut_off_answer_does_not() {
+        let answer = |reason| {
+            json!({"choices":[{"message":{"content":"Hello world."},"finish_reason":reason}]})
+                .to_string()
+        };
+        let refusal = r#"{"error":"Unsupported value: temperature"}"#.to_string();
+        let (url, request) =
+            serve(vec![(400, refusal), (200, answer("stop"))], Duration::ZERO).await;
+        let five = Duration::from_secs(5);
+        let out = clean_at(&url, "m", None, &[], "hello world", five).await;
+        assert_eq!(out.unwrap(), "Hello world.");
+        assert!(!request.await.unwrap().contains("temperature"));
+
+        let (url, _request) = serve_once(200, answer("length"), Duration::ZERO).await;
+        let err = clean_at(&url, "m", None, &[], "hello world", five).await;
+        assert!(err.unwrap_err().to_string().contains("cut off"));
     }
 
     #[tokio::test]

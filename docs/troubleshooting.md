@@ -49,7 +49,7 @@ Nothing is lost when clean-up fails: the program types the raw text (after repla
 
 - The server could not be reached or did not finish within 8 seconds.
 - The API key was missing or refused: run `dictate key set cleanup`.
-- The model returned empty text, translated the text, answered a question, or added extra text; the guard rejects answers that are much longer or change too many words.
+- The model returned empty text, translated the text, answered a question, or added extra text; the guard rejects answers that are much longer, leave out more than half, or change too many words.
 - Run `dictate doctor` to check `cleanup.hotkey`, `cleanup.url`, `cleanup.model` and the key.
 
 ## Wrong language or spelling
