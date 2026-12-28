@@ -8,7 +8,20 @@ import json
 import pathlib
 import subprocess
 import sys
+import time
 import urllib.request
+
+
+def download(url):
+    for wait in (2, 5, 15, 30, None):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read()
+        except OSError:  # GitHub is busy now and then.
+            if wait is None:
+                raise
+            time.sleep(wait)
+
 
 target, output = sys.argv[1], sys.argv[2]
 here = pathlib.Path(__file__).parent
@@ -28,8 +41,7 @@ for package in sorted(meta["packages"], key=lambda p: (p["name"], p["version"]))
 # The speech library and ONNX Runtime are linked into the program; the icons are in the settings page.
 for line in (here / "native-licences.txt").read_text().splitlines():
     want, url = line.split()
-    with urllib.request.urlopen(url, timeout=60) as response:
-        data = response.read()
+    data = download(url)
     if hashlib.sha256(data).hexdigest() != want:
         sys.exit(f"checksum mismatch for {url}")
     out.append(f"\n{'=' * 72}\n{url}\n\n{data.decode('utf-8', errors='replace')}")
