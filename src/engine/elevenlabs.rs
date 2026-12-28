@@ -1,13 +1,304 @@
-use anyhow::Result;
-use tokio::sync::mpsc::UnboundedSender;
+//! ElevenLabs Scribe over its realtime WebSocket.
 
-use super::{Audio, Update};
-use crate::config::Config;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::{Audio, SAMPLE_RATE, Update, joined, wire};
+use crate::config::{COMMAND, Config, EngineKind, api_key};
+
+const BASE: &str = "wss://api.elevenlabs.io";
+const MODELS: &str = "https://api.elevenlabs.io/v1/models";
+const HEADER: &str = "xi-api-key";
+const KIND: EngineKind = EngineKind::ElevenLabs;
+/// 100 ms of audio per message.
+const CHUNK: usize = SAMPLE_RATE as usize / 10;
+/// The service starts working only after about two seconds of audio.
+const SHORTEST: usize = 2 * SAMPLE_RATE as usize;
+/// How long to wait for the answer to the last commit.
+const FINISH: Duration = Duration::from_secs(8);
+/// A commit for an earlier pause may arrive first; the last one follows within this.
+const SETTLE: Duration = Duration::from_millis(700);
+
+#[derive(Deserialize)]
+struct Event {
+    message_type: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    error: String,
+}
 
 pub async fn transcribe(
-    _config: &Config,
-    _audio: Audio,
-    _updates: UnboundedSender<Update>,
+    config: &Config,
+    audio: Audio,
+    updates: UnboundedSender<Update>,
 ) -> Result<String> {
-    anyhow::bail!("not implemented")
+    transcribe_at(BASE, &api_key(KIND)?, config, audio, updates).await
+}
+
+pub async fn verify(_config: &Config) -> Result<String> {
+    wire::check_key(KIND, MODELS, HEADER, &api_key(KIND)?).await
+}
+
+fn address(base: &str, config: &Config) -> Result<String> {
+    let mut query = vec![
+        ("model_id", config.elevenlabs.model.as_str()),
+        ("audio_format", "pcm_16000"),
+        ("commit_strategy", "vad"),
+    ];
+    if let [one] = config.languages.as_slice() {
+        query.push(("language_code", one));
+    }
+    if config.remove_fillers {
+        query.push(("no_verbatim", "true"));
+    }
+    query.extend(config.vocabulary.iter().map(|t| ("keyterms", t.as_str())));
+    let url =
+        reqwest::Url::parse_with_params(&format!("{base}/v1/speech-to-text/realtime"), query)?;
+    Ok(url.into())
+}
+
+fn message(samples: &[i16], commit: bool) -> Message {
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    Message::text(
+        json!({
+            "message_type": "input_audio_chunk",
+            "audio_base_64": STANDARD.encode(bytes),
+            "commit": commit,
+            "sample_rate": SAMPLE_RATE,
+        })
+        .to_string(),
+    )
+}
+
+fn explain(kind: &str, detail: &str) -> anyhow::Error {
+    let what = match kind {
+        "auth_error" if detail.contains("permission") => format!(
+            "the key may not use speech to text. Allow it for the key in your ElevenLabs \
+             account, or run: {COMMAND} key set elevenlabs"
+        ),
+        "auth_error" => format!("the key was refused. Run: {COMMAND} key set elevenlabs"),
+        "quota_exceeded" => "the quota is used up. Wait for the monthly reset, get a plan, or \
+                             use the offline engine: dictate config set engine local"
+            .into(),
+        "rate_limited" => "too many requests. Wait a moment and try again".into(),
+        "unaccepted_terms" => "accept the terms in your ElevenLabs account first".into(),
+        _ => "the service reported an error. Try again in a moment".into(),
+    };
+    anyhow!("elevenlabs: {what} ({kind}: {detail})")
+}
+
+async fn transcribe_at(
+    base: &str,
+    key: &str,
+    config: &Config,
+    mut audio: Audio,
+    updates: UnboundedSender<Update>,
+) -> Result<String> {
+    // Audio recorded meanwhile waits in the channel.
+    let url = address(base, config)?;
+    let (mut sink, mut stream) = wire::connect(KIND, &url, HEADER, key).await?.split();
+    let mut pending: Vec<i16> = Vec::new();
+    let mut sent = 0;
+    let (mut text, mut guess) = (String::new(), String::new());
+    // Set once the last commit is out.
+    let mut deadline: Option<Instant> = None;
+    loop {
+        tokio::select! {
+            chunk = audio.recv(), if deadline.is_none() => {
+                let ended = chunk.is_none();
+                pending.extend(chunk.unwrap_or_default());
+                let mut out = Vec::new();
+                while pending.len() >= CHUNK {
+                    out.push(message(&pending[..CHUNK], false));
+                    pending.drain(..CHUNK);
+                    sent += CHUNK;
+                }
+                if ended {
+                    if sent + pending.len() == 0 {
+                        break;
+                    }
+                    pending.resize(pending.len().max(SHORTEST.saturating_sub(sent)).max(CHUNK), 0);
+                    out.push(message(&pending, true));
+                    deadline = Some(Instant::now() + FINISH);
+                }
+                for m in out {
+                    // A failed send means the server is gone; what it said is read below.
+                    if sink.send(m).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            received = stream.next() => {
+                let event = match received {
+                    Some(Ok(Message::Text(t))) => serde_json::from_str::<Event>(&t)
+                        .map_err(|_| anyhow!("elevenlabs: unreadable answer from the service"))?,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                        bail!("elevenlabs: the service closed the connection early. Try again");
+                    }
+                    Some(Ok(_)) => continue,
+                };
+                match event.message_type.as_str() {
+                    "partial_transcript" => {
+                        guess = joined(&text, &event.text);
+                        let _ = updates.send(Update {
+                            tentative: guess.clone(),
+                            ..Update::default()
+                        });
+                    }
+                    "committed_transcript" => {
+                        let part = joined(&text, &event.text);
+                        text.push_str(&part);
+                        guess.clear();
+                        let _ = updates.send(Update {
+                            confirmed: part,
+                            utterance_done: true,
+                            ..Update::default()
+                        });
+                        if deadline.is_some() {
+                            deadline = Some(Instant::now() + SETTLE);
+                        }
+                    }
+                    // Nothing was left to commit.
+                    "commit_throttled" | "insufficient_audio_activity" if deadline.is_some() => {
+                        break;
+                    }
+                    "error" | "auth_error" | "quota_exceeded" | "commit_throttled"
+                    | "unaccepted_terms" | "rate_limited" | "queue_overflow"
+                    | "resource_exhausted" | "session_time_limit_exceeded" | "input_error"
+                    | "invalid_request" | "chunk_size_exceeded" | "insufficient_audio_activity"
+                    | "transcriber_error" => {
+                        return Err(explain(&event.message_type, &event.error));
+                    }
+                    _ => {}
+                }
+            }
+            () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
+                if deadline.is_some() =>
+            {
+                if text.is_empty() && guess.is_empty() {
+                    bail!("elevenlabs: no answer for the recording. Check the network");
+                }
+                break;
+            }
+        }
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+    Ok(text + &guess)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::engine::wire::mock;
+
+    async fn run(url: &str, samples: usize) -> (Result<String>, String) {
+        let (updates, seen) = mpsc::unbounded_channel();
+        let config = Config::default();
+        let result = transcribe_at(url, "k", &config, mock::audio(samples), updates).await;
+        (result, mock::shown(seen))
+    }
+
+    /// Reads audio up to the commit and returns how many samples came.
+    async fn until_commit(server: &mut mock::Server) -> usize {
+        let mut samples = 0;
+        loop {
+            let m = mock::next(server).await;
+            let v: serde_json::Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
+            samples += STANDARD
+                .decode(v["audio_base_64"].as_str().unwrap())
+                .unwrap()
+                .len()
+                / 2;
+            if v["commit"] == true {
+                return samples;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn early_audio_survives_a_slow_connection_and_commits_are_joined() {
+        let url = mock::websocket(Duration::from_millis(200), |mut s| async move {
+            // 2.5 s of audio, then 100 ms of silence to carry the commit.
+            assert_eq!(until_commit(&mut s).await, 41_600);
+            mock::send(
+                &mut s,
+                r#"{"message_type":"committed_transcript","text":"Hello."}"#,
+            )
+            .await;
+            mock::send(
+                &mut s,
+                r#"{"message_type":"partial_transcript","text":"By"}"#,
+            )
+            .await;
+            mock::send(
+                &mut s,
+                r#"{"message_type":"committed_transcript","text":"Bye."}"#,
+            )
+            .await;
+            mock::next(&mut s).await;
+        })
+        .await;
+        let (result, shown) = run(&url, 40_000).await;
+        assert_eq!(result.unwrap(), "Hello. Bye.");
+        assert_eq!(shown, "Hello. Bye.");
+    }
+
+    #[tokio::test]
+    async fn errors_and_early_closing_are_explained() {
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            mock::send(
+                &mut s,
+                r#"{"message_type":"quota_exceeded","error":"none left"}"#,
+            )
+            .await;
+            mock::next(&mut s).await;
+        })
+        .await;
+        let error = run(&url, 100).await.0.unwrap_err().to_string();
+        assert!(error.contains("dictate config set engine local"), "{error}");
+
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            until_commit(&mut s).await;
+        })
+        .await;
+        let error = run(&url, 100).await.0.unwrap_err().to_string();
+        assert!(error.contains("closed the connection early"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_recording_gives_empty_text() {
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            mock::next(&mut s).await;
+        })
+        .await;
+        assert_eq!(run(&url, 0).await.0.unwrap(), "");
+    }
+
+    #[test]
+    fn settings_reach_the_address() {
+        let config = Config {
+            languages: vec!["tr".into()],
+            vocabulary: vec!["Ko Li".into()],
+            ..Config::default()
+        };
+        let url = address("wss://h", &config).unwrap();
+        assert!(
+            url.contains("language_code=tr&no_verbatim=true&keyterms=Ko+Li"),
+            "{url}"
+        );
+    }
 }
