@@ -6,7 +6,6 @@ rust-version = "1.88"
 license = "MIT"
 description = "Push-to-talk voice dictation (speech to text) for Linux, macOS and Windows"
 repository = "https://github.com/Furkan-Ses/dictate-anything"
-homepage = "https://github.com/Furkan-Ses/dictate-anything"
 readme = "README.md"
 keywords = ["dictation", "speech-to-text", "voice-typing", "push-to-talk", "wayland"]
 categories = ["accessibility", "command-line-utilities"]
