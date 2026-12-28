@@ -5,7 +5,7 @@ on:
 jobs:
   try:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       CARGO_TERM_COLOR: never
       RUSTFLAGS: -C target-feature=+crt-static
