@@ -142,7 +142,7 @@ function changed() {
   $('#fallback-row').hidden = !cloud;
   const known = state.suggestions.find((s) => s.keys === draft.hotkey);
   $('#hotkey-why').textContent = known ? known.why[0].toUpperCase() + known.why.slice(1) + '.'
-    : 'One key or a combination, for example ctrl+super.';
+    : 'One key or a combination, for example ctrl+alt+space.';
   const wanted = draft.local.model === 'auto' ? state.model : draft.local.model;
   const model = state.models.find((m) => m.name === wanted);
   const fresh = same(draft.languages, state.config.languages) && same(draft.local, state.config.local);

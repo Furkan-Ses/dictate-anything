@@ -1059,7 +1059,7 @@ mod tests {
         c.set("cleanup.hotkey", "f9").unwrap();
         assert_eq!(c.cleanup.hotkey.unwrap().to_string(), "f9");
         assert!(c.set("hotkey", "f9").is_err());
-        assert_eq!(c.hotkey.to_string(), "ctrl+super");
+        assert_eq!(c.hotkey, "ctrl+super".parse().unwrap());
         c.set("cleanup.hotkey", "none").unwrap();
         assert_eq!(c.cleanup.hotkey, None);
     }
