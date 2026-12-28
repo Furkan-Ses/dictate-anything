@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 
 use crate::audio::Level;
-use render::{Animator, Frame};
 pub use render::Status;
+use render::{Animator, Frame};
 
 const FRAME: Duration = Duration::from_micros(16_667);
 /// While hidden, macOS still wants its event queue emptied now and then.
