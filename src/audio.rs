@@ -259,13 +259,18 @@ pub fn read_wav(bytes: &[u8]) -> Result<Vec<i16>> {
         let body = at + 8;
         match id {
             b"fmt " => {
-                format = Some((u16_at(body + 2), u32_at(body + 4), u16_at(body + 14)));
+                format = Some((
+                    u16_at(body),
+                    u16_at(body + 2),
+                    u32_at(body + 4),
+                    u16_at(body + 14),
+                ));
             }
             b"data" => {
-                let Some((Some(channels), Some(rate), Some(16))) = format else {
+                let Some((Some(1), Some(channels), Some(rate), Some(16))) = format else {
                     bail!("only 16-bit PCM WAV files are supported");
                 };
-                if channels == 0 || rate == 0 {
+                if !(1..=16).contains(&channels) || !(8_000..=384_000).contains(&rate) {
                     bail!("the WAV header is broken");
                 }
                 let end = body.saturating_add(size as usize).min(bytes.len());
@@ -388,5 +393,21 @@ mod tests {
         }
         assert!(m.update(&quiet) < 0.05);
         assert!(m.update(&loud) > 0.8);
+    }
+
+    #[test]
+    fn crafted_wav_headers_are_rejected() {
+        // 56 bytes of samples claiming 1 Hz would amplify 16,000x without rate bounds.
+        let mut wav = write_wav(&[1000; 28]);
+        wav[24..28].copy_from_slice(&1u32.to_le_bytes());
+        assert!(read_wav(&wav).is_err(), "1 Hz WAV must be rejected");
+
+        // Non-PCM format tag (3 = IEEE float).
+        let mut float_wav = write_wav(&[0; 16]);
+        float_wav[20..22].copy_from_slice(&3u16.to_le_bytes());
+        assert!(
+            read_wav(&float_wav).is_err(),
+            "non-PCM WAV must be rejected"
+        );
     }
 }

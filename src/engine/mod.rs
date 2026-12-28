@@ -15,6 +15,8 @@ use crate::config::{COMMAND, Config, EngineKind};
 
 /// All engines receive 16 kHz mono samples. The sender is dropped when the recording ends.
 pub const SAMPLE_RATE: u32 = 16_000;
+/// Upper bound on text accepted from an engine in one dictation (1 MiB).
+pub(super) const MAX_TEXT: usize = 1024 * 1024;
 pub type Audio = UnboundedReceiver<Vec<i16>>;
 
 /// What changed since the last update.
