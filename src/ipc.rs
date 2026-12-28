@@ -189,7 +189,12 @@ async fn serve_at(path: &std::path::Path, calls: mpsc::UnboundedSender<Call>) ->
     let my_uid = current_uid();
     let permits = Arc::new(Semaphore::new(MAX_CONCURRENT));
     tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                // Such as too many open files; it passes.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            };
             if !stream.peer_cred().ok().is_some_and(|c| c.uid() == my_uid) {
                 continue;
             }
@@ -204,6 +209,22 @@ async fn serve_at(path: &std::path::Path, calls: mpsc::UnboundedSender<Call>) ->
         }
     });
     Ok(())
+}
+
+#[cfg(fuzzing)]
+pub async fn fuzz_answer<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    calls: mpsc::UnboundedSender<Call>,
+) {
+    answer(stream, calls).await;
+}
+
+#[cfg(fuzzing)]
+pub async fn fuzz_exchange_io<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    request: Request,
+) -> Result<String> {
+    exchange_io(stream, request).await
 }
 
 async fn answer(stream: impl AsyncRead + AsyncWrite + Unpin, calls: mpsc::UnboundedSender<Call>) {

@@ -50,7 +50,7 @@ impl Gesture {
         let (state, command) = match (self.state, edge) {
             (State::Idle, TriggerDown) => (State::Pressed(now), Some(Command::Prepare)),
             // Released late, but the timer has not fired yet.
-            (State::Pressed(at), TriggerUp) if now - at >= HOLD => {
+            (State::Pressed(at), TriggerUp) if now.saturating_duration_since(at) >= HOLD => {
                 (State::Idle, Some(Command::Commit))
             }
             (State::Pressed(_), TriggerUp) => (State::Tapped(now), None),

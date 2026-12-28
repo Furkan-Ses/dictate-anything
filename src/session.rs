@@ -436,7 +436,12 @@ pub fn printable(text: &str) -> String {
         .filter(|c| {
             !matches!(
                 c,
-                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{e0000}'..='\u{e007f}'
+                '\u{061c}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{e0000}'..='\u{e007f}'
             )
         })
         .map(|c| match c {
@@ -445,6 +450,59 @@ pub fn printable(text: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+#[cfg(fuzzing)]
+pub fn fuzz_type_text(
+    updates_in: Vec<Update>,
+    full: Option<String>,
+    cancelled: bool,
+    live: bool,
+    apps: Vec<Option<String>>,
+) -> (Vec<String>, String, bool, Option<String>) {
+    struct FuzzKeyboard {
+        apps: Vec<Option<String>>,
+        step: std::cell::Cell<usize>,
+        typed: Vec<String>,
+        clipboard: String,
+    }
+    impl Keyboard for FuzzKeyboard {
+        fn focused_app(&self) -> Option<String> {
+            let idx = self.step.get();
+            self.step.set(idx.saturating_add(1));
+            self.apps
+                .get(idx)
+                .or_else(|| self.apps.last())
+                .cloned()
+                .flatten()
+        }
+        fn ready(&mut self) -> bool {
+            true
+        }
+        fn type_text(&mut self, text: &str) -> Result<()> {
+            self.typed.push(text.to_string());
+            Ok(())
+        }
+        fn copy(&mut self, text: &str) -> Result<()> {
+            self.clipboard = text.to_string();
+            Ok(())
+        }
+    }
+    let (tx, rx) = mpsc::unbounded_channel();
+    for u in updates_in {
+        let _ = tx.send(u);
+    }
+    drop(tx);
+    let (full_tx, full_rx) = oneshot::channel();
+    let _ = full_tx.send(full);
+    let mut kb = FuzzKeyboard {
+        apps,
+        step: std::cell::Cell::new(0),
+        typed: Vec::new(),
+        clipboard: String::new(),
+    };
+    let res = type_text(&mut kb, rx, full_rx, &AtomicBool::new(cancelled), live);
+    (kb.typed, kb.clipboard, res.any, res.problem)
 }
 
 /// Types words as they settle, then whatever is missing from the full text.
@@ -458,7 +516,7 @@ fn type_text(
     let mut out = Typed::default();
     let mut words = Words::default();
     let mut waiting = String::new();
-    let mut app: Option<String> = None;
+    let mut app: Option<String> = keyboard.focused_app();
 
     let mut put = |keyboard: &mut dyn FnMut(&str) -> Result<()>,
                    focused: Option<String>,
@@ -486,32 +544,45 @@ fn type_text(
         }
     };
 
-    loop {
-        match updates.try_recv() {
-            Ok(update) if live => waiting.push_str(&words.update(&update, Instant::now())),
-            Ok(_) => {}
-            Err(mpsc::error::TryRecvError::Disconnected) => break,
-            Err(mpsc::error::TryRecvError::Empty) => {
-                if !waiting.is_empty() && keyboard.ready() {
-                    let focused = keyboard.focused_app();
-                    put(
-                        &mut |t| keyboard.type_text(t),
-                        focused,
-                        &mut waiting,
-                        &mut out,
-                    );
+    if live {
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                return out;
+            }
+            match updates.try_recv() {
+                Ok(update) => waiting.push_str(&words.update(&update, Instant::now())),
+                Err(mpsc::error::TryRecvError::Disconnected) => break,
+                Err(mpsc::error::TryRecvError::Empty) => {
+                    if !waiting.is_empty() && keyboard.ready() {
+                        let focused = keyboard.focused_app();
+                        put(
+                            &mut |t| keyboard.type_text(t),
+                            focused,
+                            &mut waiting,
+                            &mut out,
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
                 }
-                std::thread::sleep(Duration::from_millis(15));
             }
         }
+    } else {
+        drop(updates);
     }
 
     let full = full_text.blocking_recv().ok().flatten();
+    if cancelled.load(Ordering::Acquire) {
+        return out;
+    }
     if let Some(full) = &full {
         waiting.push_str(&words.rest(full));
     }
     let deadline = Instant::now() + KEY_PATIENCE;
-    while !waiting.is_empty() && !keyboard.ready() && Instant::now() < deadline {
+    while !waiting.is_empty()
+        && !cancelled.load(Ordering::Acquire)
+        && !keyboard.ready()
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(15));
     }
     let focused = keyboard.focused_app();
@@ -525,10 +596,14 @@ fn type_text(
     if let (Some(problem), Some(full)) = (&mut out.problem, &full)
         && !cancelled.load(Ordering::Acquire)
     {
-        problem.push_str(match keyboard.copy(&printable(full.trim())) {
-            Ok(()) => "; the whole text is on your clipboard",
-            Err(_) => "; the text could not be typed",
-        });
+        let clean = printable(full);
+        let clean = clean.trim();
+        if !clean.is_empty() {
+            problem.push_str(match keyboard.copy(clean) {
+                Ok(()) => "; the whole text is on your clipboard",
+                Err(_) => "; the text could not be typed",
+            });
+        }
     }
     out
 }
@@ -587,7 +662,7 @@ mod tests {
         let sender = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
             drop(tx);
-            full_tx.send(full).unwrap();
+            let _ = full_tx.send(full);
         });
         let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(cancel), live);
         sender.join().unwrap();
@@ -694,5 +769,115 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn switching_apps_before_first_paste_never_types_into_new_app() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct SwitchKeyboard {
+            calls: AtomicUsize,
+            typed: Vec<String>,
+            clipboard: String,
+        }
+        impl Keyboard for SwitchKeyboard {
+            fn focused_app(&self) -> Option<String> {
+                // First query (when dictation starts) is "editor"; subsequent queries are "terminal".
+                if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                    Some("editor".into())
+                } else {
+                    Some("terminal".into())
+                }
+            }
+            fn ready(&mut self) -> bool {
+                true
+            }
+            fn type_text(&mut self, text: &str) -> Result<()> {
+                self.typed.push(text.into());
+                Ok(())
+            }
+            fn copy(&mut self, text: &str) -> Result<()> {
+                self.clipboard = text.into();
+                Ok(())
+            }
+        }
+
+        for live in [false, true] {
+            let mut kb = SwitchKeyboard {
+                calls: AtomicUsize::new(0),
+                typed: Vec::new(),
+                clipboard: String::new(),
+            };
+            let (tx, rx) = mpsc::unbounded_channel();
+            drop(tx);
+            let (full_tx, full_rx) = oneshot::channel();
+            full_tx.send(Some("sudo rm -rf /".into())).unwrap();
+            let typed = type_text(&mut kb, rx, full_rx, &AtomicBool::new(false), live);
+            assert!(kb.typed.is_empty(), "live={live} typed into new app!");
+            assert_eq!(kb.clipboard, "sudo rm -rf /");
+            assert!(typed.problem.unwrap().contains("another app"));
+        }
+    }
+
+    #[test]
+    fn cancel_exits_immediately_even_with_queued_updates_and_unready_keyboard() {
+        let mut fake = Fake {
+            app: "editor",
+            ready: false,
+            typed: Vec::new(),
+            clipboard: String::new(),
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        for _ in 0..500 {
+            tx.send(Update {
+                confirmed: "flood ".into(),
+                ..Update::default()
+            })
+            .unwrap();
+        }
+        let (_full_tx, full_rx) = oneshot::channel();
+        let started = Instant::now();
+        let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(true), true);
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(fake.typed.is_empty() && fake.clipboard.is_empty() && !typed.any);
+    }
+
+    #[test]
+    fn bidi_marks_are_stripped_and_clipboard_fallback_is_sanitized() {
+        assert_eq!(printable("a\u{200f}b\u{200e}c\u{061c}d"), "abcd");
+        // Emoji ZWJ and Persian ZWNJ remain intact.
+        assert_eq!(
+            printable("👨\u{200d}👩 می\u{200c}روم"),
+            "👨\u{200d}👩 می\u{200c}روم"
+        );
+    }
+
+    #[tokio::test]
+    async fn stalling_server_times_out_and_late_answer_is_ignored() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                // Stall past patience, then send a late answer.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let body = r#"{"text":"late secret"}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut s, reply.as_bytes()).await;
+            }
+        });
+        let (tx, audio) = mpsc::unbounded_channel();
+        tx.send(vec![7; 160]).unwrap();
+        drop(tx);
+        let err = transcribe_with(
+            Duration::from_millis(150),
+            crate::engine::openai::transcribe_at(&url, "k", &Config::default(), audio),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("no answer"), "{err}");
     }
 }

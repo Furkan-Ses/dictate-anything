@@ -12,6 +12,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+If you change a parser or the live typing, also run its fuzz target from `fuzz/fuzz_targets` on Linux (needs nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)): `cargo +nightly fuzz run live_typing -- -max_total_time=180`.
+
 - Keep a pull request to one thing and say how you tried it.
 - Comments explain why, not what.
 - Error messages name the cause and the fix.

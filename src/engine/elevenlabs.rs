@@ -12,7 +12,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Audio, MAX_TEXT, SAMPLE_RATE, Update, joined, wire};
+use super::{Audio, MAX_MESSAGES, MAX_STREAM_BYTES, MAX_TEXT, SAMPLE_RATE, Update, joined, wire};
 use crate::config::{COMMAND, Config, EngineKind, api_key};
 
 const BASE: &str = "wss://api.elevenlabs.io";
@@ -98,6 +98,115 @@ fn explain(kind: &str, detail: &str, secret: &str) -> anyhow::Error {
     anyhow!("elevenlabs: {what} ({kind}: {detail})")
 }
 
+enum Action {
+    Continue,
+    Break,
+}
+
+#[derive(Default)]
+struct StreamState {
+    text: String,
+    guess: String,
+    messages: usize,
+    streamed_bytes: usize,
+}
+
+fn apply_message(
+    raw: &str,
+    secret: &str,
+    state: &mut StreamState,
+    updates: &UnboundedSender<Update>,
+    deadline: &mut Option<Instant>,
+    hard_deadline: Option<Instant>,
+) -> Result<Action> {
+    state.messages += 1;
+    if state.messages > MAX_MESSAGES {
+        bail!("elevenlabs: too many messages from the service");
+    }
+    let event = serde_json::from_str::<Event>(raw)
+        .map_err(|_| anyhow!("elevenlabs: unreadable answer from the service"))?;
+    match event.message_type.as_str() {
+        "partial_transcript" => {
+            let next_guess = joined(&state.text, &event.text);
+            if state.text.len().saturating_add(next_guess.len()) > MAX_TEXT {
+                bail!("elevenlabs: the answer is too long");
+            }
+            state.streamed_bytes = state.streamed_bytes.saturating_add(next_guess.len());
+            if state.streamed_bytes > MAX_STREAM_BYTES {
+                bail!("elevenlabs: the answer is too long");
+            }
+            state.guess = next_guess;
+            if !updates.is_closed() {
+                let _ = updates.send(Update {
+                    tentative: state.guess.clone(),
+                    ..Update::default()
+                });
+            }
+        }
+        "committed_transcript" => {
+            let part = joined(&state.text, &event.text);
+            if state.text.len().saturating_add(part.len()) > MAX_TEXT {
+                bail!("elevenlabs: the answer is too long");
+            }
+            state.streamed_bytes = state.streamed_bytes.saturating_add(part.len());
+            if state.streamed_bytes > MAX_STREAM_BYTES {
+                bail!("elevenlabs: the answer is too long");
+            }
+            state.text.push_str(&part);
+            state.guess.clear();
+            if !updates.is_closed() {
+                let _ = updates.send(Update {
+                    confirmed: part,
+                    utterance_done: true,
+                    ..Update::default()
+                });
+            }
+            if let Some(hard) = hard_deadline {
+                *deadline = Some((Instant::now() + SETTLE).min(hard));
+            }
+        }
+        // Nothing was left to commit.
+        "commit_throttled" | "insufficient_audio_activity" if deadline.is_some() => {
+            return Ok(Action::Break);
+        }
+        "error"
+        | "auth_error"
+        | "quota_exceeded"
+        | "commit_throttled"
+        | "unaccepted_terms"
+        | "rate_limited"
+        | "queue_overflow"
+        | "resource_exhausted"
+        | "session_time_limit_exceeded"
+        | "input_error"
+        | "invalid_request"
+        | "chunk_size_exceeded"
+        | "insufficient_audio_activity"
+        | "transcriber_error" => {
+            return Err(explain(&event.message_type, &event.error, secret));
+        }
+        _ => {}
+    }
+    Ok(Action::Continue)
+}
+
+#[cfg(fuzzing)]
+pub fn fuzz_messages(frames: &[&str], committed_phase: bool) -> Result<String> {
+    let (updates, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = StreamState::default();
+    let mut deadline = committed_phase.then(|| Instant::now() + FINISH);
+    let hard_deadline = deadline;
+    for raw in frames {
+        match apply_message(raw, "k", &mut state, &updates, &mut deadline, hard_deadline)? {
+            Action::Continue => {}
+            Action::Break => break,
+        }
+        assert!(state.text.len().saturating_add(state.guess.len()) <= MAX_TEXT);
+        assert!(state.streamed_bytes <= MAX_STREAM_BYTES);
+    }
+    Ok(state.text + &state.guess)
+}
+
 async fn transcribe_at(
     base: &str,
     key: &str,
@@ -110,7 +219,7 @@ async fn transcribe_at(
     let (mut sink, mut stream) = wire::connect(KIND, &url, HEADER, key).await?.split();
     let mut pending: Vec<i16> = Vec::new();
     let mut sent = 0;
-    let (mut text, mut guess) = (String::new(), String::new());
+    let mut state = StreamState::default();
     // Set once the last commit is out.
     let mut deadline: Option<Instant> = None;
     let mut hard_deadline: Option<Instant> = None;
@@ -143,60 +252,31 @@ async fn transcribe_at(
                 }
             }
             received = stream.next() => {
-                let event = match received {
-                    Some(Ok(Message::Text(t))) => serde_json::from_str::<Event>(&t)
-                        .map_err(|_| anyhow!("elevenlabs: unreadable answer from the service"))?,
+                let raw = match received {
+                    Some(Ok(Message::Text(t))) => t,
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
                         bail!("elevenlabs: the service closed the connection early. Try again");
                     }
                     Some(Ok(_)) => continue,
                 };
-                match event.message_type.as_str() {
-                    "partial_transcript" => {
-                        let next_guess = joined(&text, &event.text);
-                        if text.len().saturating_add(next_guess.len()) > MAX_TEXT {
-                            bail!("elevenlabs: the answer is too long");
-                        }
-                        guess = next_guess;
-                        let _ = updates.send(Update {
-                            tentative: guess.clone(),
-                            ..Update::default()
-                        });
-                    }
-                    "committed_transcript" => {
-                        let part = joined(&text, &event.text);
-                        if text.len().saturating_add(part.len()) > MAX_TEXT {
-                            bail!("elevenlabs: the answer is too long");
-                        }
-                        text.push_str(&part);
-                        guess.clear();
-                        let _ = updates.send(Update {
-                            confirmed: part,
-                            utterance_done: true,
-                            ..Update::default()
-                        });
-                        if let Some(hard) = hard_deadline {
-                            deadline = Some((Instant::now() + SETTLE).min(hard));
-                        }
-                    }
-                    // Nothing was left to commit.
-                    "commit_throttled" | "insufficient_audio_activity" if deadline.is_some() => {
-                        break;
-                    }
-                    "error" | "auth_error" | "quota_exceeded" | "commit_throttled"
-                    | "unaccepted_terms" | "rate_limited" | "queue_overflow"
-                    | "resource_exhausted" | "session_time_limit_exceeded" | "input_error"
-                    | "invalid_request" | "chunk_size_exceeded" | "insufficient_audio_activity"
-                    | "transcriber_error" => {
-                        return Err(explain(&event.message_type, &event.error, key));
-                    }
-                    _ => {}
+                if matches!(
+                    apply_message(
+                        &raw,
+                        key,
+                        &mut state,
+                        &updates,
+                        &mut deadline,
+                        hard_deadline,
+                    )?,
+                    Action::Break
+                ) {
+                    break;
                 }
             }
             () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
                 if deadline.is_some() =>
             {
-                if text.is_empty() && guess.is_empty() {
+                if state.text.is_empty() && state.guess.is_empty() {
                     bail!("elevenlabs: no answer for the recording. Check the network");
                 }
                 break;
@@ -204,7 +284,7 @@ async fn transcribe_at(
         }
     }
     let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
-    Ok(text + &guess)
+    Ok(state.text + &state.guess)
 }
 
 #[cfg(test)]
@@ -352,6 +432,25 @@ mod tests {
                 "w".repeat(64 * 1024)
             );
             for _ in 0..20 {
+                if s.send(Message::text(chunk.clone())).await.is_err() {
+                    return;
+                }
+            }
+            while s.next().await.is_some() {}
+        })
+        .await;
+        let err = run(&url, 100).await.0.unwrap_err().to_string();
+        assert!(err.contains("too long"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn partial_transcript_flood_is_rejected() {
+        let url = mock::websocket(Duration::ZERO, |mut s| async move {
+            let chunk = format!(
+                r#"{{"message_type":"partial_transcript","text":"{}"}}"#,
+                "p".repeat(128 * 1024)
+            );
+            for _ in 0..200 {
                 if s.send(Message::text(chunk.clone())).await.is_err() {
                     return;
                 }

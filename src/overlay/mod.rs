@@ -118,7 +118,12 @@ impl Overlay {
                 continue;
             }
             visible = true;
-            let frame = animator.render(w.scale() * user_scale.clamp(0.5, 4.0));
+            let user_scale = if user_scale.is_finite() {
+                user_scale.clamp(0.5, 4.0)
+            } else {
+                1.0
+            };
+            let frame = animator.render(w.scale() * user_scale);
             if let Err(e) = w.present(&frame) {
                 tracing::warn!("the recording indicator stopped: {e:#}");
                 window = None;

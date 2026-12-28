@@ -289,12 +289,17 @@ fn wanted(path: &Path) -> bool {
     !unused_weights && !path.components().any(|c| c.as_os_str() == "test_wavs")
 }
 
+#[cfg(fuzzing)]
+pub fn fuzz_unpack(archive: &Path, temp: &Path, target: &Path, max_unpacked: u64) -> Result<()> {
+    unpack(archive, temp, target, max_unpacked)
+}
+
 /// Unpacks into `temp`, then moves the archive's one folder to `target` in a single step.
 fn unpack(archive: &Path, temp: &Path, target: &Path, max_unpacked: u64) -> Result<()> {
     use std::io::Read;
 
     let file = std::fs::File::open(archive).context("cannot open the downloaded file")?;
-    let decoder = bzip2::read::BzDecoder::new(file).take(max_unpacked);
+    let decoder = bzip2::read::BzDecoder::new(file).take(max_unpacked.saturating_add(1));
     let mut tar = tar::Archive::new(decoder);
     std::fs::create_dir_all(temp).map_err(|e| full_disk(e, temp))?;
     for entry in tar.entries().context("the archive cannot be read")? {
@@ -319,6 +324,9 @@ fn unpack(archive: &Path, temp: &Path, target: &Path, max_unpacked: u64) -> Resu
                 path.display()
             );
         }
+    }
+    if tar.into_inner().limit() == 0 {
+        bail!("the archive is larger than expected, not installed");
     }
     let top = std::fs::read_dir(temp)?
         .filter_map(|e| e.ok())
@@ -505,5 +513,41 @@ mod tests {
             std::fs::metadata(&part).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn unpack_rejects_archive_truncated_at_max_unpacked_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("big.tar.bz2");
+        let temp = dir.path().join("m.tmp");
+        let target = dir.path().join("m");
+
+        // Build a valid two-entry archive whose uncompressed tar stream is > 1024 bytes:
+        // cutting at 1024 bytes lands cleanly after entry 1's 512-byte header + 512-byte body.
+        let mut tar = tar::Builder::new(bzip2::write::BzEncoder::new(
+            Vec::new(),
+            bzip2::Compression::fast(),
+        ));
+        for name in ["top/first.txt", "top/second.txt"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(2);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, name, &b"ok"[..]).unwrap();
+        }
+        let bytes = tar.into_inner().unwrap().finish().unwrap();
+        std::fs::write(&archive_path, bytes).unwrap();
+
+        // Before the limit check, max_unpacked=1024 silently succeeded at the 1024-byte
+        // entry boundary and installed a truncated archive. Both 1024 and 1023 must fail.
+        assert!(unpack(&archive_path, &temp, &target, 1024).is_err());
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(&temp);
+
+        let err = unpack(&archive_path, &temp, &target, 1023)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("larger than expected"), "{err}");
+        assert!(!target.exists());
     }
 }

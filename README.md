@@ -44,7 +44,7 @@ The installers verify the download against the release's SHA-256 list and need n
 | Tap the key twice | Hands-free: speak as long as you like, tap once more to finish |
 | Press **Esc** while hands-free | The dictation is thrown away |
 
-Shortcuts such as Ctrl+C keep working. If your desktop does not let a program watch the key, bind `dictate toggle` to a shortcut of your own. If you move to another app while the text is being typed, typing stops and the whole text is put on your clipboard (Wayland does not let programs see the focused window, so there this works only between XWayland apps).
+Shortcuts such as Ctrl+C keep working. If your desktop does not let a program watch the key, bind `dictate toggle` to a shortcut of your own. Text goes to the app you started in: if you move to another one before it is all typed, typing stops and the whole text is put on your clipboard (Wayland does not let programs see the focused window, so there this works only between XWayland apps).
 
 On Linux, a held Ctrl, Alt or Super key would turn typed text into shortcuts. With such a key the text therefore appears when you let go; to see it while you speak, go hands-free or [choose another key](#choose-your-key).
 

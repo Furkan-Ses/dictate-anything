@@ -17,6 +17,11 @@ use crate::config::{COMMAND, Config, EngineKind};
 pub const SAMPLE_RATE: u32 = 16_000;
 /// Upper bound on text accepted from an engine in one dictation (1 MiB).
 pub(super) const MAX_TEXT: usize = 1024 * 1024;
+/// Upper bound on cumulative streamed update bytes accepted in one dictation (16 MiB).
+pub(super) const MAX_STREAM_BYTES: usize = 16 * MAX_TEXT;
+/// Upper bound on WebSocket messages accepted from an engine in one dictation. Services send a few
+/// a second, so this leaves room for hours of hands-free dictation.
+pub(super) const MAX_MESSAGES: usize = 200_000;
 pub type Audio = UnboundedReceiver<Vec<i16>>;
 
 /// What changed since the last update.

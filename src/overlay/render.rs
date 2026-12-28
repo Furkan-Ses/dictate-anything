@@ -167,11 +167,19 @@ impl Animator {
 
     /// Advances the animation. `level` is the microphone loudness from 0 to 1.
     pub fn advance(&mut self, dt: f32, level: f32) {
+        if !dt.is_finite() {
+            return;
+        }
+        let level = if level.is_finite() {
+            level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let mut left = dt.clamp(0.0, 0.1);
         // Small fixed steps keep the springs stable when a frame arrives late.
         while left > 0.0 {
             let step = left.min(1.0 / 240.0);
-            self.substep(step, level.clamp(0.0, 1.0));
+            self.substep(step, level);
             left -= step;
         }
     }
@@ -258,6 +266,11 @@ impl Animator {
 
     /// Draws the current moment as premultiplied RGBA, `WIDTH` by `HEIGHT` logical pixels.
     pub fn render(&self, scale: f32) -> Frame {
+        let scale = if scale.is_finite() {
+            scale.clamp(0.5, 16.0)
+        } else {
+            1.0
+        };
         let (w, h) = frame_size(scale);
         let mut frame = Frame {
             width: w,
@@ -429,6 +442,11 @@ pub struct Frame {
 }
 
 pub fn frame_size(scale: f32) -> (usize, usize) {
+    let scale = if scale.is_finite() {
+        scale.clamp(0.5, 16.0)
+    } else {
+        1.0
+    };
     (
         (WIDTH * scale).round() as usize,
         (HEIGHT * scale).round() as usize,
@@ -570,5 +588,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn non_finite_scale_and_level_do_not_break_rendering() {
+        let mut a = Animator::new(false);
+        a.set_status(Status::Listening);
+        a.advance(f32::NAN, f32::NAN);
+        a.advance(0.05, f32::INFINITY);
+        let f = a.render(f32::NAN);
+        assert_eq!((f.width, f.height), frame_size(1.0));
+        assert_eq!(f.rgba.len(), f.width * f.height * 4);
     }
 }
