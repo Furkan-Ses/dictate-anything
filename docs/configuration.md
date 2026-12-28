@@ -52,20 +52,41 @@ One to four keys joined by `+`, in any order: `right_ctrl`, `f9`, `ctrl+super`, 
 
 ## Clean-up key
 
-A second key. What you say with it goes to a language model before it is typed. The model runs on any server with an OpenAI-compatible `/chat/completions` address: on your own computer (Ollama, LM Studio, llama.cpp) or in the cloud. With [Ollama](https://ollama.com), for example:
+A second key. What you say with it goes to a language model before it is typed. The model runs on any server with an OpenAI-compatible `/chat/completions` address: in the cloud, or on your own computer (Ollama, LM Studio, llama.cpp).
+
+In the cloud, for example with [Groq](https://console.groq.com/keys):
 
 ```sh
-ollama pull gemma3:4b
+dictate config set cleanup.url https://api.groq.com/openai/v1
+dictate config set cleanup.model openai/gpt-oss-20b
+dictate config set cleanup.hotkey f9
+dictate key set cleanup
+dictate service install
+```
+
+On your own computer, for example with [Ollama](https://ollama.com), if it has a graphics card that holds the model:
+
+```sh
+ollama pull gemma3:12b
 dictate config set cleanup.url http://localhost:11434/v1
-dictate config set cleanup.model gemma3:4b
+dictate config set cleanup.model gemma3:12b
 dictate config set cleanup.hotkey f9
 dictate service install
 ```
 
-A server that is not on this computer also needs a key: `dictate key set cleanup`, or the variable `CLEANUP_API_KEY`.
+**Do not use a very small model.** We gave three open models 20 difficult sentences in six languages. Half of them had a correction, such as "Tuesday, no, Wednesday". The models ran on our own machine with llama.cpp in December 2026, not at a cloud provider:
+
+| Model | Right | Your own words typed | Wrong or correction not applied |
+|---|---|---|---|
+| Gemma 3 12B | 17 | 2 | 1 |
+| gpt-oss 20B | 16 | 1 | 3 |
+| Gemma 3 4B | 9 | 2 | 9 |
+
+When the two larger ones were wrong, they kept both versions ("Tuesday, Wednesday"). Gemma 3 4B sometimes kept only the wrong day or time.
 
 - The clean-up key must not be the same as `hotkey`, contain it or be part of it.
-- The model has 8 seconds. After that, on any error, and when its answer is not a cleaned copy of what you said, your own words are typed and a notification says why.
+- The model has 8 seconds. After that, on any error, and when its answer leaves out too much or has words you did not say, your own words are typed and a notification says why.
+- No check catches everything. Read the text before you send something important.
 - Your `vocabulary` is sent along as preferred spellings. Replacements also apply to the cleaned text.
 
 ## Commands
