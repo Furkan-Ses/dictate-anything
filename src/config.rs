@@ -637,6 +637,8 @@ fn read_credentials() -> Result<BTreeMap<String, String>> {
 }
 
 /// Removes cloud API key variables from external helper commands that never need them.
+/// On Windows the only program started is this one, which does need them.
+#[cfg(unix)]
 pub(crate) fn clear_key_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
     for engine in [
         EngineKind::ElevenLabs,
