@@ -94,7 +94,19 @@ The program's built-in default is still the offline engine, because it works wit
 
 **Prefer open models?** They are free, private and work without a network. The text comes at each pause instead of word by word, and speed depends on your computer.
 
-<!-- MODELS -->
+We measured the open models ourselves, on 60 recordings per language. The program picks this model for your languages by itself:
+
+| You speak | Model | Mistakes in 100 words |
+|---|---|---|
+| English | `parakeet-v3` | 4.9 |
+| German, Spanish, French | `parakeet-v3` | 5.4, 3.5, 5.7 |
+| Italian, Portuguese | `parakeet-v3` | 2.6, 4.7 |
+| Russian, Ukrainian, Polish | `parakeet-v3` | 7.0, 7.1, 9.5 |
+| Turkish | `whisper-turbo` | 5.5 |
+| Japanese, Korean | `whisper-turbo` | 5.4, 4.3 (characters) |
+| Chinese | `sense-voice` | 7.7 (characters) |
+
+Parakeet and SenseVoice are fast on an ordinary processor. Whisper turbo is about seven times slower than Parakeet. All scores, the method and its limits: [benchmarks](benchmarks/README.md).
 
 ### Test it yourself
 

@@ -72,7 +72,16 @@ dictate config set local.model <name>   # or "auto"
 dictate models remove <name>
 ```
 
-<!-- BENCHMARK -->
+`auto` picks the model by your languages, from [our own measurement](../benchmarks/README.md):
+
+| Model | Download | Speed (seconds of speech per second) | Memory | Picked for |
+|---|---|---|---|---|
+| `parakeet-v3` | 488 MB | 26 | 1.0 GB | English and most European languages |
+| `sense-voice` | 163 MB | 43 | 0.4 GB | Chinese and Cantonese, also together with English |
+| `whisper-turbo` | 564 MB | 3.6 | 1.9 GB | everything else, or a mix that no other model covers |
+| `whisper-small` | 639 MB | 5.0 | 1.3 GB | never; two to three times the mistakes of `whisper-turbo` in Turkish, German and French |
+
+Speed and memory come from four threads of a cloud server; your computer will differ. Cantonese and the smaller European languages were not measured. For Japanese and Korean, `sense-voice` is about twelve times faster than `whisper-turbo`, but makes one and a half to two times as many mistakes.
 
 Each model has its own licence, shown when it is downloaded.
 

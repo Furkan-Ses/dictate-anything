@@ -111,7 +111,8 @@ pub fn choose(config: &Config) -> Result<&'static Model> {
     };
     let name = if speaks_only(PARAKEET) {
         "parakeet-v3"
-    } else if speaks_only(SENSE_VOICE) {
+    } else if speaks_only(&["zh", "yue", "en"]) {
+        // It also knows Japanese and Korean, but Whisper turbo made clearly fewer mistakes there.
         "sense-voice"
     } else {
         "whisper-turbo"
@@ -431,7 +432,8 @@ mod tests {
             choose(&config).unwrap().name
         };
         assert_eq!(pick(&["en", "de"]), "parakeet-v3");
-        assert_eq!(pick(&["ja", "en"]), "sense-voice");
+        assert_eq!(pick(&["zh", "en"]), "sense-voice");
+        assert_eq!(pick(&["ja", "en"]), "whisper-turbo");
         assert_eq!(pick(&["tr", "en"]), "whisper-turbo");
         assert_eq!(pick(&[]), "whisper-turbo");
     }
