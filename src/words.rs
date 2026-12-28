@@ -12,10 +12,9 @@ const SETTLED: Duration = Duration::from_millis(600);
 #[derive(Debug, Default)]
 pub struct Words {
     confirmed: String,
-    /// Exact normalized text already returned to the typist.
+    /// The start of the engine's text that was already returned to the typist, as the engine
+    /// spelled it when it was last looked at.
     emitted: String,
-    /// Fallback word count if a settled tentative word was later revised.
-    emitted_words: usize,
     /// Each currently untyped word and when it last changed.
     seen: Vec<(String, Instant)>,
 }
@@ -28,26 +27,9 @@ impl Words {
         let all_trimmed = all.trim_start();
         let confirmed_trimmed = self.confirmed.trim_start();
 
-        let (words, confirmed_words, matched_prefix) =
-            if let Some(rest_all) = all_trimmed.strip_prefix(&self.emitted) {
-                let confirmed_words = confirmed_trimmed
-                    .strip_prefix(&self.emitted)
-                    .map(split_words)
-                    .unwrap_or_default();
-                (split_words(rest_all), confirmed_words, true)
-            } else {
-                let all_words = split_words(all_trimmed);
-                let conf_words = split_words(confirmed_trimmed);
-                let words = all_words
-                    .get(self.emitted_words..)
-                    .unwrap_or_default()
-                    .to_vec();
-                let confirmed_words = conf_words
-                    .get(self.emitted_words..)
-                    .unwrap_or_default()
-                    .to_vec();
-                (words, confirmed_words, false)
-            };
+        let done = self.done(all_trimmed);
+        let words = split_words(&all_trimmed[done..]);
+        let confirmed_words = split_words(confirmed_trimmed.get(done..).unwrap_or_default());
 
         self.seen.truncate(words.len());
         for (i, word) in words.iter().enumerate() {
@@ -58,7 +40,6 @@ impl Words {
             }
         }
 
-        let first = self.emitted.is_empty() && self.emitted_words == 0;
         let mut ready = String::new();
         let mut count = 0;
         while let Some(word) = words.get(count) {
@@ -73,13 +54,7 @@ impl Words {
         }
         if count > 0 {
             self.seen.drain(..count);
-            if first {
-                ready = ready.trim_start().to_string();
-            }
-            if matched_prefix {
-                self.emitted.push_str(&ready);
-            }
-            self.emitted_words += count;
+            self.emitted = all_trimmed[..done + ready.len()].to_string();
         }
         ready
     }
@@ -88,28 +63,22 @@ impl Words {
     pub fn rest(&mut self, full_text: &str) -> String {
         let text = one_line(full_text);
         let trimmed = text.trim_start();
-        let first = self.emitted.is_empty() && self.emitted_words == 0;
-        let (rest, added_words, matched_prefix) =
-            if let Some(suffix) = trimmed.strip_prefix(&self.emitted) {
-                let words = split_words(suffix);
-                (words.concat(), words.len(), true)
-            } else {
-                let words = split_words(trimmed);
-                let tail = words.get(self.emitted_words..).unwrap_or_default();
-                (tail.concat(), tail.len(), false)
-            };
-        let rest = if first {
-            rest.trim_start().to_string()
-        } else {
-            rest
-        };
+        let done = self.done(trimmed);
+        let rest = split_words(&trimmed[done..]).concat();
         if !rest.is_empty() {
-            if matched_prefix {
-                self.emitted.push_str(&rest);
-            }
-            self.emitted_words += added_words;
+            self.emitted = trimmed[..done + rest.len()].to_string();
         }
         rest
+    }
+
+    /// How much of `text` was typed already. If the engine has changed a typed word since, as
+    /// many words are skipped as were typed.
+    fn done(&self, text: &str) -> usize {
+        if text.starts_with(&self.emitted) {
+            return self.emitted.len();
+        }
+        let typed = split_words(&self.emitted).len();
+        split_words(text).iter().take(typed).map(|w| w.len()).sum()
     }
 }
 
@@ -221,5 +190,33 @@ mod tests {
         let settled = later + Duration::from_millis(700);
         assert_eq!(w.update(&update("", "there is", false), settled), "there");
         assert_eq!(w.rest("their is"), " is");
+    }
+
+    #[test]
+    fn nothing_after_a_revised_word_is_lost() {
+        let start = Instant::now();
+        let settled = start + Duration::from_millis(700);
+        // Chinese is joined without spaces, Soniox sends parts of words.
+        for (guess, typed, confirmed, then, rest) in [
+            (
+                "Hello 你好",
+                "Hello",
+                "Hallo 你好",
+                "世界",
+                "Hallo 你好世界。",
+            ),
+            ("there is", "there", "their is", "n't", "their isn't."),
+        ] {
+            let mut w = Words::default();
+            assert_eq!(w.update(&update("", guess, false), start), "");
+            assert_eq!(w.update(&update("", guess, false), settled), typed);
+            let tail = confirmed.split_once(' ').unwrap().1;
+            assert_eq!(
+                w.update(&update(confirmed, "", true), settled),
+                format!(" {tail}")
+            );
+            assert_eq!(w.update(&update(then, "", true), settled), then);
+            assert_eq!(w.rest(rest).chars().count(), 1, "only the full stop");
+        }
     }
 }

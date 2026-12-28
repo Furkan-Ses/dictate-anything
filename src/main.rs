@@ -12,7 +12,22 @@ use dictate_anything::platform::{self, Check};
 use dictate_anything::replace::Replacer;
 use dictate_anything::{audio, cleanup, session};
 
+/// Like the standard one, but a reader that has gone, as in `dictate doctor | head`, is no error.
+macro_rules! println {
+    ($($text:tt)*) => {
+        $crate::print_line(format_args!($($text)*))
+    };
+}
+
 mod settings;
+
+fn print_line(text: std::fmt::Arguments) {
+    if let Err(e) = writeln!(std::io::stdout(), "{text}")
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        panic!("failed printing to stdout: {e}");
+    }
+}
 
 /// Push-to-talk voice dictation: hold a key, speak, and the text appears at your cursor.
 #[derive(Parser)]
@@ -327,7 +342,8 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
             action: KeyAction::Set { target },
         } => {
             config::store_key(target, &read_key(target)?)?;
-            println!("Stored. {}", verify_key(target).await?);
+            println!("Stored.");
+            println!("{}", verify_key(target).await?);
         }
         Command::Key {
             action: KeyAction::Remove { target },
@@ -344,11 +360,14 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
         }
         Command::Settings { no_browser } => settings::run(!no_browser).await?,
         Command::Config { action } => match action {
-            ConfigAction::Show => print!("{}", toml::to_string_pretty(&Config::load()?)?),
+            ConfigAction::Show => {
+                println!("{}", toml::to_string_pretty(&Config::load()?)?.trim_end())
+            }
             ConfigAction::Path => println!("{}", config::config_path().display()),
             ConfigAction::Set { name, value } => {
                 let mut config = Config::load()?;
                 config.set(&name, &value)?;
+                models::check_language(&config)?;
                 if name == "hotkey" {
                     config.hotkey.usable_here()?;
                 } else if name == "cleanup.hotkey"
@@ -436,6 +455,11 @@ fn ask(config: &mut Config, input: &mut impl BufRead, out: &mut impl Write) -> R
     Ok(())
 }
 
+/// False for what `setup --no-service` leaves undone on purpose, under its name on each system.
+fn is_not_about_service(check: &Check) -> bool {
+    !["running", "start at login", "service", "autostart"].contains(&check.name)
+}
+
 async fn setup(options: Setup) -> Result<ExitCode> {
     let mut config = Config::load()?;
     let first_by_hand = options.engine.is_none()
@@ -460,6 +484,7 @@ async fn setup(options: Setup) -> Result<ExitCode> {
         config.hotkey = parse_hotkey(key)?;
         config.validate_hotkeys()?;
     }
+    models::check_language(&config)?;
     if config.engine.key_variable().is_some() && config::api_key(config.engine).is_err() {
         if !std::io::stdin().is_terminal() {
             bail!(
@@ -477,8 +502,14 @@ async fn setup(options: Setup) -> Result<ExitCode> {
         platform::install_service()?;
         wait_until_running().await;
     }
-    let code = report(&checks(&config).await, false)?;
-    if code == ExitCode::SUCCESS {
+    let mut checks = checks(&config).await;
+    if options.no_service {
+        checks.retain(is_not_about_service);
+    }
+    let code = report(&checks, false)?;
+    if code == ExitCode::SUCCESS && options.no_service {
+        println!("\nStart it with: {COMMAND} run");
+    } else if code == ExitCode::SUCCESS {
         println!(
             "\nHold {} and speak. Tap it twice for hands-free, once more to finish.\n\
              Change anything later: {COMMAND} settings",
@@ -568,9 +599,16 @@ fn show_hotkeys(config: &Config) {
     );
 }
 
-/// Restarts the background service if it is currently running. Returns true if restarted.
+/// Restarts the background service if it is currently running. Returns true if restarted. A copy
+/// started by hand is left alone: installing the service for it would also start it at every login.
 async fn restart_if_running(what: &str) -> Result<bool> {
     if ipc::send(Request::Status).await.is_ok() {
+        if !tokio::task::block_in_place(platform::service_active) {
+            bail!(
+                "{what} is saved, but the running copy was started by hand and still has the old \
+                 settings. Stop it (Ctrl+C in its terminal) and start it again: {COMMAND} run"
+            );
+        }
         tokio::task::block_in_place(platform::install_service)
             .with_context(|| format!("{what} is saved, but the program could not be restarted"))?;
         wait_until_running().await;
@@ -694,6 +732,9 @@ async fn checks(config: &Config) -> Vec<Check> {
         Ok(detail) => Check::ok("engine", format!("{}: {detail}", config.engine.name())),
         Err(e) => {
             let fix = match config.engine {
+                EngineKind::Local if models::check_language(config).is_err() => {
+                    format!("{COMMAND} config set languages <code>")
+                }
                 EngineKind::Local => format!("{COMMAND} models download"),
                 other => format!("{COMMAND} key set {}", other.name()),
             };
@@ -939,6 +980,16 @@ mod tests {
             ("tr".into(), EngineKind::Local)
         );
         assert!(run("tr\n").is_err());
+    }
+
+    #[test]
+    fn setup_without_the_service_does_not_ask_for_it() {
+        let mut all = ["engine", "typing", "start at login", "running"]
+            .map(|name| Check::failed(name, "", ""))
+            .to_vec();
+        all.retain(is_not_about_service);
+        let left: Vec<_> = all.iter().map(|c| c.name).collect();
+        assert_eq!(left, ["engine", "typing"]);
     }
 
     #[test]

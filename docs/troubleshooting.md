@@ -10,7 +10,7 @@ dictate doctor
 
 - `dictate status` should answer `idle`. If not, run `dictate service install`.
 - Linux: watching a key needs permission on many desktops, especially Wayland. Follow the fix `doctor` prints.
-- macOS: allow it under System Settings > Privacy & Security (Accessibility, Input Monitoring), then `dictate service install`.
+- macOS: allow it under System Settings > Privacy & Security (Accessibility and Input Monitoring), then `dictate service install`. On macOS 27.3 and later: [see below](#macos-273-and-later-no-text-is-typed).
 - Your keyboard may not have the key: `dictate hotkey` suggests others, `dictate hotkey f9` chooses one.
 - Or bind `dictate toggle` to a shortcut in your desktop settings.
 
@@ -19,6 +19,16 @@ dictate doctor
 - Check the notification: it says what failed.
 - If you moved to another app while it was typing, the text is on your clipboard.
 - Retry the recording: `dictate transcribe --last`.
+
+## macOS 27.3 and later: no text is typed
+
+Apple moved this permission out of Accessibility. Under System Settings > Privacy & Security > System & App Protection Override:
+
+1. Add `~/Applications/Dictate Anything.app` with the + button. If it is listed already, remove it first.
+2. Choose Bypass System Protections. With only some apps chosen, macOS drops the typed text.
+3. Run `dictate service install`.
+
+This lets the program control your Mac, and macOS says so. It uses it to notice your key, to see which app is in front and to type.
 
 ## Linux: the text appears only when I let go of the key
 
@@ -60,6 +70,10 @@ See [languages.md](languages.md).
 
 `dictate doctor` lists them. `dictate config set microphone "<name>"`, then `dictate service install`.
 
+## The microphone stopped, or cannot be opened
+
+The dictation ends and a notification says why. What you said before that is still typed; if you are holding the key, let go of it first. Connect the microphone again, or choose another one as above, and dictate the rest.
+
 ## `dictate` is not found
 
 Linux and macOS: add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile. Windows: open a new terminal.
@@ -67,6 +81,14 @@ Linux and macOS: add `export PATH="$HOME/.local/bin:$PATH"` to your shell profil
 ## The program does not start after installing
 
 A message about `GLIBC` means your Linux is older than the release was built on: [build from source](install.md#build-from-source).
+
+## Windows blocks or removes the program
+
+The releases are not signed with a paid certificate, so Windows does not know the publisher.
+
+- "Windows protected your PC" (SmartScreen, after a download in the browser): More info > Run anyway, or use the [installer](install.md).
+- Smart App Control blocks unknown programs without a signature, so it may block `dictate.exe`. There is no fix on our side yet. Do not switch it off only for this program.
+- Defender removes the file: compare its SHA-256 with `SHA256SUMS` on the release page, then [report it to Microsoft](https://www.microsoft.com/en-us/wdsi/filesubmission) as a false alarm.
 
 ## See what it is doing
 

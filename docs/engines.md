@@ -94,18 +94,24 @@ dictate models remove <name>
 | `sense-voice` | 163 MB | 43 | 0.4 GB | Chinese and Cantonese, also together with English |
 | `whisper-turbo` | 564 MB | 3.6 | 1.9 GB | everything else, or a mix that no other model covers |
 | `whisper-small` | 639 MB | 5.0 | 1.3 GB | never; two to three times the mistakes of `whisper-turbo` in Turkish, German and French |
+| `whisper-base` | 208 MB | not measured | not measured | never |
 
-Speed and memory come from four threads of a cloud server; your computer will differ. Cantonese and the smaller European languages were not measured. For Japanese and Korean, `sense-voice` is about twelve times faster than `whisper-turbo`, but makes one and a half to two times as many mistakes.
+Speed and memory come from four threads of a cloud server; your computer will differ. Cantonese and the smaller European languages were not measured. For Japanese and Korean, `sense-voice` is about twelve times faster than `whisper-turbo`, but makes 1.5 to 2.2 times as many mistakes.
 
-Each model has its own licence, shown when it is downloaded.
+Each model has its own licence, shown when it is downloaded. Who made them:
+
+- `parakeet-v3`: Parakeet TDT 0.6b v3 by NVIDIA, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), converted to int8 ONNX by k2-fsa.
+- `sense-voice`: [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) by FunAudioLLM / FunASR, Alibaba Group, [own licence](https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md).
+- `whisper-*`: Whisper by OpenAI, MIT.
+- Silero VAD, which finds the pauses: by the Silero Team, MIT.
 
 ## API keys
 
-`dictate key set <engine>` reads the key from standard input, so it does not end up in your shell history. `dictate key remove <engine>` deletes it. The environment variables `ELEVENLABS_API_KEY`, `SONIOX_API_KEY` and `OPENAI_API_KEY` take precedence over stored keys; a program started at login may not see variables from your shell, so prefer `key set`.
+`dictate key set <engine>` reads the key from standard input, so it does not end up in your shell history. `dictate key remove <engine>` deletes it. The environment variables `ELEVENLABS_API_KEY`, `SONIOX_API_KEY`, `OPENAI_API_KEY` and `CLEANUP_API_KEY` (for the clean-up key) take precedence over stored keys; a program started at login may not see variables from your shell, so prefer `key set`.
 
 ## Fallback
 
-A second engine can take over when the first fails before any text was typed:
+A second engine can take over when the first fails. It gets the whole recording, and what was not typed yet is typed. If the first engine had already typed part of the text and the two heard it differently, a word may be missing or appear twice there:
 
 ```sh
 dictate config set fallback local

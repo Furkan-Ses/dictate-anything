@@ -28,17 +28,23 @@ If the user asks which model is best: [docs/engines.md](docs/engines.md) has our
 
 ### 3. Install
 
+Download the installer, read it, then run it.
+
 Linux and macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.sh | sh
+f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.sh -o "$f" && echo "$f"
+sh <the printed path>
 ```
 
 Windows:
 
 ```powershell
-irm https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.ps1 -OutFile "$env:TEMP\dictate-install.ps1"
+& ([scriptblock]::Create((Get-Content -Raw "$env:TEMP\dictate-install.ps1")))
 ```
+
+It needs the network and writes outside the project folder, so ask for approval if you run in a sandbox. If your tool blocks it, do not work around the block: give the user the one-line command from the [README](README.md#install) to run in their own terminal, then go on with step 4.
 
 The program goes to `~/.local/bin/dictate` or `%LOCALAPPDATA%\Programs\dictate-anything\dictate.exe`. If `dictate` is not found by name, use that full path. In an interactive terminal the installer then asks two questions; stop there with Ctrl+C, the program is already installed. If the download fails because there is no release, build from source: [docs/install.md](docs/install.md#build-from-source).
 
@@ -69,7 +75,7 @@ Several languages: `--language en,tr`. Another key or combination to hold: `--ho
 
 ### 6. What needs the user's own click
 
-- macOS may ask for Microphone, Accessibility and Input Monitoring permission (System Settings > Privacy & Security). You cannot grant these. After granting, run `dictate service install` to restart.
+- macOS asks for Microphone, Input Monitoring and Accessibility permission (System Settings > Privacy & Security). From macOS 27.3 on, "System & App Protection Override" takes the place of Accessibility. You cannot grant these; `dictate doctor` names the page. After granting, run `dictate service install` to restart.
 - Linux may need a permission change before the program can watch the key or type. `dictate doctor` prints the exact command.
 
 ### 7. Verify
@@ -97,7 +103,7 @@ Output shape (exit code 1 if anything failed):
 | `running` | Wait a few seconds and run the check again; then `dictate service install` |
 | any other | Apply its `fix`; if it needs `sudo` or administrator rights, show it and let the user run or approve it |
 
-The `engine` check does not prove that a cloud key is accepted. Finish by asking the user to click into a text field, hold Right Ctrl (macOS: Right Option), say a sentence and release. Only then report success.
+The `engine` check does not prove that a cloud key may transcribe. Finish by asking the user to click into a text field, hold Right Ctrl (macOS: Right Option), say a sentence and release. Only then report success.
 
 In that final message also offer, without asking a question, that they can hold a different key or combination: `dictate hotkey` lists suggestions and `dictate hotkey <keys>` changes it. Everything else can be changed later on a page: `dictate settings` (it opens a browser and runs until the page is closed, so do not wait for it).
 

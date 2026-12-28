@@ -98,7 +98,7 @@ impl From<EngineKind> for KeyTarget {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub engine: EngineKind,
-    /// Used when `engine` fails before any text was typed.
+    /// Gets the whole recording when `engine` fails.
     pub fallback: Option<EngineKind>,
     /// Languages you speak, as two-letter codes. Empty means detect.
     pub languages: Vec<String>,
@@ -664,7 +664,18 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<()> {
-        write_private(&config_path(), &toml::to_string_pretty(self)?)
+        self.save_at(config_path())
+    }
+
+    /// A link to a file kept elsewhere, such as in a dotfiles folder, stays a link. The file with
+    /// the API keys is not treated this way: a link there is replaced.
+    fn save_at(&self, path: PathBuf) -> Result<()> {
+        let path = if path.is_symlink() {
+            std::fs::canonicalize(&path).unwrap_or(path)
+        } else {
+            path
+        };
+        write_private(&path, &toml::to_string_pretty(self)?)
     }
 
     /// Refuses combinations of settings that cannot work.
@@ -673,6 +684,25 @@ impl Config {
             |l: &String| matches!(l.len(), 2 | 3) && l.bytes().all(|b| b.is_ascii_lowercase());
         if let Some(l) = self.languages.iter().find(|l| !is_code(l)) {
             bail!("'{l}' is not a language code. Examples: en, de, tr");
+        }
+        if !self.overlay.scale.is_finite() || self.overlay.scale <= 0.0 {
+            bail!("overlay.scale must be a number above 0, for example 1.5");
+        }
+        for l in &self.languages {
+            // Only codes that are no language at all: "se" and "kr", for example, are languages.
+            let meant = match l.as_str() {
+                "at" => "de",
+                "cn" => "zh",
+                "cz" => "cs",
+                "dk" => "da",
+                "gb" | "us" => "en",
+                "gr" => "el",
+                "jp" => "ja",
+                "ua" => "uk",
+                "vn" => "vi",
+                _ => continue,
+            };
+            bail!("'{l}' is a country, not a language. Did you mean {meant}?");
         }
         endpoint("openai", "openai.url", &self.openai.url, "")?;
         if let Some(url) = self.cleanup.url() {
@@ -725,8 +755,14 @@ impl Config {
                 None => table.remove(leaf),
             };
             match root.try_into::<Self>() {
-                Ok(new) => {
+                Ok(mut new) => {
+                    for language in &mut new.languages {
+                        language.make_ascii_lowercase();
+                    }
                     new.validate()?;
+                    if name == "local.model" {
+                        crate::engine::models::choose(&new)?;
+                    }
                     *self = new;
                     return Ok(());
                 }
@@ -902,6 +938,18 @@ mod tests {
     }
 
     #[test]
+    fn a_country_is_not_taken_for_a_language() {
+        let mut c = Config::default();
+        let refused = c.set("languages", "en,jp").unwrap_err().to_string();
+        assert!(refused.contains("Did you mean ja?"), "{refused}");
+        // Irish: the offline models do not know it, but a cloud engine may.
+        c.set("languages", "ga").unwrap();
+        assert!(crate::engine::models::check_language(&c).is_err());
+        c.engine = EngineKind::Soniox;
+        assert!(crate::engine::models::check_language(&c).is_ok());
+    }
+
+    #[test]
     fn set_takes_plain_words_numbers_and_lists() {
         let mut c = Config::default();
         c.set("engine", "elevenlabs").unwrap();
@@ -915,8 +963,14 @@ mod tests {
         assert_eq!(c.engine, EngineKind::ElevenLabs);
         assert_eq!(c.fallback, Some(EngineKind::Local));
         assert_eq!(c.languages, ["en", "tr"]);
+        c.set("languages", "EN,Tr").unwrap();
+        assert_eq!(c.languages, ["en", "tr"]);
+        assert!(c.set("local.model", "whisper-bass").is_err());
+        assert_eq!(c.local.model, "whisper-base");
         assert!(c.set("languages", "turkish").is_err());
         assert!(c.set("languages", "en-US").is_err());
+        assert!(c.set("overlay.scale", "nan").is_err());
+        assert!(c.set("overlay.scale", "0").is_err());
         assert_eq!(c.vocabulary, ["Kubernetes"]);
         assert_eq!(c.overlay.scale, 1.5);
         assert!(!c.live);
@@ -999,6 +1053,32 @@ mod tests {
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_file_stays_linked_and_linked_keys_do_not() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("dotfiles.toml");
+        let link = root.path().join("config.toml");
+        std::fs::write(&real, "").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&real, &link).unwrap();
+        Config::default().save_at(link.clone()).unwrap();
+        assert!(link.is_symlink());
+        assert!(!std::fs::read_to_string(&real).unwrap().is_empty());
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let elsewhere = root.path().join("elsewhere");
+        let keys = root.path().join("credentials.toml");
+        std::fs::write(&elsewhere, "").unwrap();
+        symlink(&elsewhere, &keys).unwrap();
+        write_private(&keys, "elevenlabs = \"dummy\"\n").unwrap();
+        assert!(!keys.is_symlink());
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "");
     }
 
     #[cfg(unix)]

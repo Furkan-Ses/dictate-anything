@@ -100,6 +100,10 @@ impl Gesture {
         };
     }
 
+    pub fn is_holding(&self) -> bool {
+        matches!(self.state, State::Holding)
+    }
+
     pub fn is_idle(&self) -> bool {
         matches!(self.state, State::Idle)
     }
