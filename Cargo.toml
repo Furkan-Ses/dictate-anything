@@ -22,7 +22,7 @@ local = ["dep:sherpa-onnx"]
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 # Pure Rust unpacking of model archives.
 bzip2 = "0.6"
 clap = { version = "4", features = ["derive"] }
@@ -39,7 +39,7 @@ sherpa-onnx = { version = "2.0.4", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs"] }
 tar = { version = "0.4", default-features = false }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
-toml = "0.8"
+toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -47,7 +47,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 arboard = { version = "3", features = ["wayland-data-control"] }
 evdev = "0.13"
 wl-clipboard-rs = "0.9"
-x11rb = { version = "0.13", features = ["randr", "resource_manager", "shape"] }
+x11rb = { version = "0.14", features = ["randr", "resource_manager", "shape"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
@@ -59,7 +59,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_Console",
