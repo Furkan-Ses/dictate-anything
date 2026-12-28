@@ -1,8 +1,13 @@
 //! The offline models that can be downloaded, and which one fits which language.
 
-use anyhow::Result;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
-use crate::config::Config;
+use anyhow::{Context, Result, anyhow, bail};
+use sha2::{Digest, Sha256};
+
+use crate::config::{COMMAND, Config, data_dir};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Model {
@@ -15,22 +20,363 @@ pub struct Model {
     pub sha256: &'static str,
 }
 
-pub const MODELS: &[Model] = &[];
+const PARAKEET: &[&str] = &[
+    "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt",
+    "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
+];
+const SENSE_VOICE: &[&str] = &["zh", "en", "ja", "ko", "yue"];
+const WHISPER: &[&str] = &[
+    "af", "am", "ar", "as", "az", "ba", "be", "bg", "bn", "bo", "br", "bs", "ca", "cs", "cy", "da",
+    "de", "el", "en", "es", "et", "eu", "fa", "fi", "fo", "fr", "gl", "gu", "ha", "haw", "he",
+    "hi", "hr", "ht", "hu", "hy", "id", "is", "it", "ja", "jw", "ka", "kk", "km", "kn", "ko", "la",
+    "lb", "ln", "lo", "lt", "lv", "mg", "mi", "mk", "ml", "mn", "mr", "ms", "mt", "my", "ne", "nl",
+    "nn", "no", "oc", "pa", "pl", "ps", "pt", "ro", "ru", "sa", "sd", "si", "sk", "sl", "sn", "so",
+    "sq", "sr", "su", "sv", "sw", "ta", "te", "tg", "th", "tk", "tl", "tr", "tt", "uk", "ur", "uz",
+    "vi", "yi", "yo", "zh", "yue",
+];
 
-/// The model the settings ask for; `auto` picks by language.
-pub fn choose(_config: &Config) -> Result<&'static Model> {
-    anyhow::bail!("not implemented")
+macro_rules! release {
+    ($file:literal) => {
+        concat!(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/",
+            $file
+        )
+    };
 }
 
-pub fn is_installed(_model: &Model) -> bool {
-    false
+/// Needed by every model to find speech; fetched along with the first one.
+const VAD_URL: &str = release!("silero_vad.onnx");
+const VAD_SHA256: &str = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6";
+
+pub const MODELS: &[Model] = &[
+    Model {
+        name: "parakeet-v3",
+        languages: PARAKEET,
+        download_mb: 488,
+        licence: "CC-BY-4.0 (NVIDIA Parakeet TDT 0.6b v3)",
+        url: release!("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"),
+        sha256: "45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d",
+    },
+    Model {
+        name: "whisper-turbo",
+        languages: WHISPER,
+        download_mb: 564,
+        licence: "MIT (OpenAI Whisper)",
+        url: release!("sherpa-onnx-whisper-turbo.tar.bz2"),
+        sha256: "b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22",
+    },
+    Model {
+        name: "whisper-small",
+        languages: WHISPER,
+        download_mb: 639,
+        licence: "MIT (OpenAI Whisper)",
+        url: release!("sherpa-onnx-whisper-small.tar.bz2"),
+        sha256: "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
+    },
+    Model {
+        name: "whisper-base",
+        languages: WHISPER,
+        download_mb: 208,
+        licence: "MIT (OpenAI Whisper)",
+        url: release!("sherpa-onnx-whisper-base.tar.bz2"),
+        sha256: "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de",
+    },
+    Model {
+        name: "sense-voice",
+        languages: SENSE_VOICE,
+        download_mb: 166,
+        licence: "FunASR Model License 1.1 (SenseVoiceSmall, FunAudioLLM)",
+        url: release!("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2"),
+        sha256: "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63",
+    },
+];
+
+fn named(name: &str) -> Option<&'static Model> {
+    MODELS.iter().find(|m| m.name == name)
+}
+
+/// The model the settings ask for; `auto` picks by language.
+pub fn choose(config: &Config) -> Result<&'static Model> {
+    let wanted = config.local.model.as_str();
+    if wanted != "auto" {
+        return named(wanted)
+            .with_context(|| format!("no model named '{wanted}'. See: {COMMAND} models list"));
+    }
+    // The whole rule for `auto`, in order of preference.
+    let speaks_only = |set: &[&str]| {
+        !config.languages.is_empty() && config.languages.iter().all(|l| set.contains(&l.as_str()))
+    };
+    let name = if speaks_only(PARAKEET) {
+        "parakeet-v3"
+    } else if speaks_only(SENSE_VOICE) {
+        "sense-voice"
+    } else {
+        "whisper-turbo"
+    };
+    named(name).context("model table is incomplete")
+}
+
+pub(crate) fn models_dir() -> PathBuf {
+    data_dir().join("models")
+}
+
+pub(crate) fn vad_path() -> PathBuf {
+    models_dir().join("silero_vad.onnx")
+}
+
+pub fn is_installed(model: &Model) -> bool {
+    models_dir().join(model.name).is_dir() && vad_path().is_file()
 }
 
 /// Downloads, checks and unpacks a model. `progress` receives bytes done and bytes in total.
-pub async fn download(_model: &Model, _progress: impl FnMut(u64, u64)) -> Result<()> {
-    anyhow::bail!("not implemented")
+pub async fn download(model: &Model, mut progress: impl FnMut(u64, u64)) -> Result<()> {
+    let dir = models_dir();
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let client = client(true)?;
+    if !vad_path().is_file() {
+        let part = dir.join("silero_vad.part");
+        fetch(&client, VAD_URL, VAD_SHA256, &part, |_, _| {}).await?;
+        std::fs::rename(&part, vad_path()).context("cannot store the speech detector")?;
+    }
+    install(
+        &client,
+        model.url,
+        model.sha256,
+        &dir,
+        model.name,
+        &mut progress,
+    )
+    .await
 }
 
-pub fn remove(_model: &Model) -> Result<()> {
-    anyhow::bail!("not implemented")
+pub fn remove(model: &Model) -> Result<()> {
+    let dir = models_dir().join(model.name);
+    match std::fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("cannot remove {}", dir.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn client(https_only: bool) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .https_only(https_only)
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .context("cannot set up the download")
+}
+
+async fn install(
+    client: &reqwest::Client,
+    url: &str,
+    sha256: &str,
+    dir: &Path,
+    name: &str,
+    progress: &mut impl FnMut(u64, u64),
+) -> Result<()> {
+    let part = dir.join(format!("{name}.part"));
+    fetch(client, url, sha256, &part, progress).await?;
+    let (archive, temp, target) = (
+        part.clone(),
+        dir.join(format!("{name}.tmp")),
+        dir.join(name),
+    );
+    let unpacked = tokio::task::spawn_blocking(move || {
+        // Left over from a run that was killed.
+        let _ = std::fs::remove_dir_all(&temp);
+        let done = unpack(&archive, &temp, &target);
+        let _ = std::fs::remove_dir_all(&temp);
+        done
+    })
+    .await?;
+    let _ = std::fs::remove_file(&part);
+    unpacked
+}
+
+fn full_disk(e: std::io::Error, path: &Path) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        anyhow!("the disk is full. Free some space and run: {COMMAND} models download")
+    } else {
+        anyhow!("cannot write {}: {e}", path.display())
+    }
+}
+
+/// Streams to `part`, starting over each time, and keeps it only if the checksum matches.
+async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    sha256: &str,
+    part: &Path,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<()> {
+    let retry = format!("Check the network and run: {COMMAND} models download");
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .with_context(|| format!("cannot download. {retry}"))?;
+    let total = response.content_length().unwrap_or(0);
+    let mut file = std::fs::File::create(part).map_err(|e| full_disk(e, part))?;
+    let mut hash = Sha256::new();
+    let mut done = 0;
+    loop {
+        let chunk = response
+            .chunk()
+            .await
+            .with_context(|| format!("the download broke off. {retry}"))?;
+        let Some(chunk) = chunk else { break };
+        file.write_all(&chunk).map_err(|e| full_disk(e, part))?;
+        hash.update(&chunk);
+        done += chunk.len() as u64;
+        progress(done, total);
+    }
+    file.sync_all().map_err(|e| full_disk(e, part))?;
+    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if got != sha256 {
+        let _ = std::fs::remove_file(part);
+        bail!("the downloaded file is damaged or was changed (wrong checksum). {retry}");
+    }
+    Ok(())
+}
+
+/// Sample recordings and full-precision weights are never loaded, so they are not kept.
+fn wanted(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let unused_weights =
+        (name.ends_with(".onnx") || name.ends_with(".weights")) && !name.contains(".int8.");
+    !unused_weights && !path.components().any(|c| c.as_os_str() == "test_wavs")
+}
+
+/// Unpacks into `temp`, then moves the archive's one folder to `target` in a single step.
+fn unpack(archive: &Path, temp: &Path, target: &Path) -> Result<()> {
+    let file = std::fs::File::open(archive).context("cannot open the downloaded file")?;
+    let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(file));
+    std::fs::create_dir_all(temp).map_err(|e| full_disk(e, temp))?;
+    for entry in tar.entries().context("the archive cannot be read")? {
+        let mut entry = entry.context("the archive cannot be read")?;
+        let path = entry
+            .path()
+            .context("the archive cannot be read")?
+            .into_owned();
+        let kind = entry.header().entry_type();
+        let inside = path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+        if !inside || !(kind.is_file() || kind.is_dir()) {
+            bail!(
+                "the archive has an unsafe entry ({}), not installed",
+                path.display()
+            );
+        }
+        if wanted(&path) && !entry.unpack_in(temp).map_err(|e| full_disk(e, temp))? {
+            bail!(
+                "the archive has an unsafe entry ({}), not installed",
+                path.display()
+            );
+        }
+    }
+    let top = std::fs::read_dir(temp)?
+        .filter_map(|e| e.ok())
+        .find(|e| e.path().is_dir())
+        .context("the archive has no model folder")?;
+    let _ = std::fs::remove_dir_all(target);
+    std::fs::rename(top.path(), target).map_err(|e| full_disk(e, target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// One entry, with the path written raw so that unsafe ones can be made.
+    fn archive(path: &str) -> Vec<u8> {
+        let mut header = tar::Header::new_gnu();
+        header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+        header.set_size(2);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut tar = tar::Builder::new(bzip2::write::BzEncoder::new(
+            Vec::new(),
+            bzip2::Compression::fast(),
+        ));
+        tar.append(&header, &b"ok"[..]).unwrap();
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn hex(data: &[u8]) -> String {
+        Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Serves `body` once, announcing `length` bytes.
+    async fn serve(body: Vec<u8>, length: usize) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/m", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 1024]).await;
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n");
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        });
+        url
+    }
+
+    async fn run(body: Vec<u8>, length: usize, sha: &str, dir: &Path) -> Result<()> {
+        let url = serve(body, length).await;
+        install(&client(false)?, &url, sha, dir, "m", &mut |_, _| {}).await
+    }
+
+    #[tokio::test]
+    async fn only_a_complete_correct_and_safe_archive_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+        let good = archive("top/tokens.txt");
+        let (len, sha) = (good.len(), hex(&good));
+
+        let wrong = run(good.clone(), len, &hex(b"other"), &models).await;
+        assert!(wrong.unwrap_err().to_string().contains("checksum"));
+        let cut = run(good[..len / 2].to_vec(), len, &sha, &models).await;
+        assert!(cut.unwrap_err().to_string().contains("broke off"));
+        let evil = archive("../escaped");
+        let unsafe_entry = run(evil.clone(), evil.len(), &hex(&evil), &models).await;
+        assert!(unsafe_entry.unwrap_err().to_string().contains("unsafe"));
+        assert!(!models.join("m").exists() && !dir.path().join("escaped").exists());
+
+        run(good, len, &sha, &models).await.unwrap();
+        assert_eq!(std::fs::read(models.join("m/tokens.txt")).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn only_unused_files_are_left_out() {
+        assert!(wanted(Path::new("m/encoder.int8.weights")));
+        assert!(wanted(Path::new("m/turbo-encoder.int8.onnx")));
+        assert!(!wanted(Path::new("m/turbo-encoder.weights")));
+        assert!(!wanted(Path::new("m/turbo-encoder.onnx")));
+        assert!(!wanted(Path::new("m/test_wavs/en.wav")));
+    }
+
+    #[test]
+    fn auto_picks_by_language() {
+        let pick = |languages: &[&str]| {
+            let config = Config {
+                languages: languages.iter().map(|l| l.to_string()).collect(),
+                ..Config::default()
+            };
+            choose(&config).unwrap().name
+        };
+        assert_eq!(pick(&["en", "de"]), "parakeet-v3");
+        assert_eq!(pick(&["ja", "en"]), "sense-voice");
+        assert_eq!(pick(&["tr", "en"]), "whisper-turbo");
+        assert_eq!(pick(&[]), "whisper-turbo");
+    }
 }

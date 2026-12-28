@@ -23,16 +23,21 @@ local = ["dep:sherpa-onnx"]
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+# Pure Rust unpacking of model archives.
+bzip2 = "0.6"
 clap = { version = "4", features = ["derive"] }
 cpal = "0.18"
 dirs = "6"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+num_cpus = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "http2", "stream"] }
 rpassword = "8.0.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 sherpa-onnx = { version = "2.0.4", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs"] }
+tar = { version = "0.4", default-features = false }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 toml = "0.8"
 tracing = "0.1"
