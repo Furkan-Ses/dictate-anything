@@ -19,7 +19,9 @@ jobs:
         run: |
           sh packaging/fetch-sherpa.sh x86_64-pc-windows-msvc "$RUNNER_TEMP/sherpa"
           echo "SHERPA_ONNX_ARCHIVE_DIR=$RUNNER_TEMP/sherpa" >> "$GITHUB_ENV"
-      # The restored cache remembers where the library was, but not the library.
+      # The cache keeps the library's folders without the files, and the build script trusts them.
+      - shell: bash
+        run: rm -rf target/sherpa-onnx-prebuilt
       - run: cargo clean -p sherpa-onnx-sys
       - name: clippy
         run: cargo clippy --all-targets -- -D warnings
