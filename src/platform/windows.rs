@@ -722,7 +722,8 @@ mod tests {
                 WS_EX_TOPMOST,
                 w!("EDIT"),
                 None,
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                // No system menu: the Alt tap below would open it and never return.
+                WS_POPUP | WS_BORDER | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
                 100,
                 100,
                 600,

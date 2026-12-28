@@ -60,6 +60,18 @@ jobs:
           & $exe service uninstall; "uninstall: $LASTEXITCODE"
           Start-Sleep 1
           if (Get-Process dictate -ErrorAction SilentlyContinue) { throw "still running" }
+          # As at login: a console of its own, which the program must close.
+          $p = Start-Process $exe run -PassThru
+          Start-Sleep 5
+          & $exe status; "status at login-like start: $LASTEXITCODE"
+          $p.Refresh(); "alive: $(-not $p.HasExited) window: $($p.MainWindowHandle)"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$pwd\login.png")
+          & $exe toggle; Start-Sleep 1; & $exe cancel
+          Stop-Process -Id $p.Id
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
