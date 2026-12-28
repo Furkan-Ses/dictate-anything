@@ -104,7 +104,7 @@ pub fn checks(config: &Config) -> Vec<Check> {
         Err(e) => Check::failed(
             "clipboard",
             e.to_string(),
-            "enable XWayland, or use a compositor with the data-control protocol",
+            "try again in a new terminal; if that does not help, enable XWayland",
         ),
     });
 
@@ -251,6 +251,8 @@ pub fn install_service() -> Result<()> {
         let unit = unit_path().context("no config folder")?;
         write(&unit, &unit_file(exe))?;
         // The service gets the display from the user manager; desktops usually set it already.
+        // A terminal left over from an earlier login has a dead one, which must not replace it.
+        let reachable = arboard::Clipboard::new().is_ok();
         let names: Vec<&str> = [
             "DISPLAY",
             "WAYLAND_DISPLAY",
@@ -258,7 +260,7 @@ pub fn install_service() -> Result<()> {
             "XDG_CURRENT_DESKTOP",
         ]
         .into_iter()
-        .filter(|n| !env(n).is_empty())
+        .filter(|n| reachable && !env(n).is_empty())
         .collect();
         if !names.is_empty() {
             systemctl(&[&["import-environment"], names.as_slice()].concat())?;
