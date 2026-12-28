@@ -1,0 +1,6 @@
+# dictate-anything: lets the person logged in at this seat use the push-to-talk key and typing.
+# Security: every program that user runs can then read all keystrokes, passwords included, and
+# type as if it were the keyboard. Remove this file if you do not accept that.
+# The number must stay below 73, where the "uaccess" tag is turned into permissions.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", TAG+="uaccess"
