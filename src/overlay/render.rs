@@ -37,7 +37,7 @@ const IVORY: Rgb = [1.0, 0.957, 0.902];
 const EMBER: Rgb = [1.0, 0.365, 0.235];
 const AMBER: Rgb = [1.0, 0.722, 0.32];
 const ROSE: Rgb = [0.965, 0.32, 0.482];
-const ICE: Rgb = [0.560, 0.800, 1.0];
+const ICE: Rgb = [0.380, 0.690, 1.0];
 const RED: Rgb = [1.0, 0.267, 0.251];
 /// Half the width of a thread.
 const CORE: f32 = 0.78;
@@ -209,7 +209,12 @@ impl Animator {
             _ => 1.0,
         };
         if self.reduced_motion {
-            self.open.value = 1.0;
+            // No growing and shrinking, but a finished text still ends as a caret.
+            self.open.value = if self.status == Status::Done {
+                0.0
+            } else {
+                1.0
+            };
         } else if wants_open == 1.0 {
             self.open.step(1.0, 21.0, 0.74, dt);
         } else {
@@ -220,8 +225,9 @@ impl Animator {
         self.taut.step(on(!recording), 24.0, 1.0, dt);
         self.pins
             .step(on(self.status == Status::HandsFree), 20.0, 0.62, dt);
-        self.cold
-            .step(on(self.status == Status::Working), 14.0, 1.0, dt);
+        // Stays cold while the threads draw back, or they would look like recording again.
+        let cold = matches!(self.status, Status::Working | Status::Done);
+        self.cold.step(on(cold), 20.0, 1.0, dt);
         self.failure
             .step(on(self.status == Status::Failed), 13.0, 0.6, dt);
     }
@@ -240,7 +246,8 @@ impl Animator {
         let breath = 0.075 + 0.025 * (self.time * 1.7 + thread.phase).sin();
         let voice = self.level_at(u).powf(0.8);
         let swing = pinned.powf(0.95) * (breath + voice) * (1.0 - self.taut.value) * calm;
-        let t = self.time * calm;
+        // With reduced motion the threads answer the voice but do not flow.
+        let t = if self.reduced_motion { 0.0 } else { self.time };
         let wave = (u * thread.freq + t * thread.speed + thread.phase).sin() * 0.72
             + (u * thread.freq * 2.3 - t * thread.speed * 1.6 + thread.phase * 1.7).sin() * 0.28;
         // A broken thread hangs down from its two pinned ends.
@@ -279,6 +286,8 @@ impl Animator {
         let gap = self.failure.value.max(0.0) * 0.17;
         let bead = self.bead();
         let px = 1.0 / scale;
+        // Pale blue vanishes on white where the warm colors do not: more shade, less glow.
+        let cold = self.cold.value.clamp(0.0, 1.0);
 
         struct Column {
             y: [f32; THREADS.len()],
@@ -323,7 +332,7 @@ impl Animator {
                             AMBER,
                             smooth(-0.3, 1.1, uc + thread.warmth * 0.8 - 0.4),
                         );
-                        let c = mix(warm, ICE, self.cold.value.clamp(0.0, 1.0));
+                        let c = mix(warm, ICE, cold);
                         col.color[k] = mix(c, RED, self.failure.value.clamp(0.0, 1.0));
                     }
                 }
@@ -353,11 +362,14 @@ impl Animator {
                     // On a dark page the light is enough. On a white one each thread needs a deep
                     // shade of its own color around it, and a faint shadow below.
                     for (k, thread) in THREADS.iter().enumerate() {
-                        let deep = col.color[k].map(|c| 0.55 * c * c);
+                        let deep = col.color[k].map(|c| (0.55 - 0.23 * cold) * c * c);
                         let weight = clip * share(k) * (0.35 + 0.65 * thread.light);
                         let below = ((y - 4.0 - col.y[k]) * col.slope[k]).hypot(col.past_end);
                         p.over(INK, 0.10 * weight * (-(below / 5.0).powi(2)).exp());
-                        p.over(deep, 0.78 * weight * (-(dist[k] / 1.9).powi(2)).exp());
+                        p.over(
+                            deep,
+                            (0.78 + 0.18 * cold) * weight * (-(dist[k] / 1.9).powi(2)).exp(),
+                        );
                     }
                     for (k, thread) in THREADS.iter().enumerate() {
                         let dist = dist[k];
@@ -369,10 +381,10 @@ impl Animator {
                         let near = (-dist * dist / 5.2).exp();
                         let far = (-dist / 4.6).exp() * smooth(15.0, 9.0, dist);
                         let share = share(k);
-                        let dim = 1.0 - 0.50 * self.cold.value.clamp(0.0, 1.0);
+                        let dim = 1.0 - 0.50 * cold;
                         p.add(
                             col.color[k],
-                            light * share * dim * (0.42 * near + 0.105 * far),
+                            light * share * dim * ((0.42 - 0.12 * cold) * near + 0.105 * far),
                         );
                         let heart = mix(col.color[k], IVORY, if k == 0 { 0.72 } else { 0.25 });
                         p.over(heart, core * light * share * dim);
@@ -499,6 +511,21 @@ mod tests {
         a.set_status(Status::Done);
         run(&mut a, 1.5, 0.0);
         assert!(a.is_idle(), "the indicator must leave by itself");
+    }
+
+    #[test]
+    fn a_finished_text_ends_as_a_caret_with_reduced_motion_too() {
+        for reduced_motion in [false, true] {
+            let mut a = Animator::new(reduced_motion);
+            a.set_status(Status::Working);
+            run(&mut a, 1.0, 0.0);
+            a.set_status(Status::Done);
+            run(&mut a, 0.45, 0.0);
+            let f = a.render(1.0);
+            let aside = (CENTER_Y as usize * f.width + f.width / 2 + 40) * 4;
+            assert!(lit_rows(&f) > 15, "no caret");
+            assert_eq!(f.rgba[aside + 3], 0, "threads are left");
+        }
     }
 
     #[test]
