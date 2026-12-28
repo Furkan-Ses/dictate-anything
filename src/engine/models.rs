@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
-use crate::config::{COMMAND, Config, data_dir};
+use crate::config::{COMMAND, Config, EngineKind, data_dir};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Model {
@@ -34,6 +34,8 @@ const WHISPER: &[&str] = &[
     "sq", "sr", "su", "sv", "sw", "ta", "te", "tg", "th", "tk", "tl", "tr", "tt", "uk", "ur", "uz",
     "vi", "yi", "yo", "zh", "yue",
 ];
+/// Only turbo knows Cantonese, the last one.
+const WHISPER_OLDER: &[&str] = WHISPER.split_at(WHISPER.len() - 1).0;
 
 macro_rules! release {
     ($file:literal) => {
@@ -69,7 +71,7 @@ pub const MODELS: &[Model] = &[
     },
     Model {
         name: "whisper-small",
-        languages: WHISPER,
+        languages: WHISPER_OLDER,
         download_mb: 639,
         licence: "MIT (OpenAI Whisper)",
         url: release!("sherpa-onnx-whisper-small.tar.bz2"),
@@ -77,7 +79,7 @@ pub const MODELS: &[Model] = &[
     },
     Model {
         name: "whisper-base",
-        languages: WHISPER,
+        languages: WHISPER_OLDER,
         download_mb: 208,
         licence: "MIT (OpenAI Whisper)",
         url: release!("sherpa-onnx-whisper-base.tar.bz2"),
@@ -118,6 +120,29 @@ pub fn choose(config: &Config) -> Result<&'static Model> {
         "whisper-turbo"
     };
     named(name).context("model table is incomplete")
+}
+
+/// The language to tell the model, empty if it has to detect it. Whisper ends the whole program
+/// when it is given one it does not know.
+pub fn language(model: &Model, config: &Config) -> Result<String> {
+    match config.languages.as_slice() {
+        [one] if !model.languages.contains(&one.as_str()) => bail!(
+            "the offline model {} does not know the language '{one}'. See: {COMMAND} models list. \
+             Then run: {COMMAND} config set languages <code>, or choose a cloud engine: \
+             {COMMAND} settings",
+            model.name
+        ),
+        [one] => Ok(one.clone()),
+        _ => Ok(String::new()),
+    }
+}
+
+/// Refuses a language the offline engine cannot take, if that is the engine in use.
+pub fn check_language(config: &Config) -> Result<()> {
+    if config.engine == EngineKind::Local {
+        language(choose(config)?, config)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn models_dir() -> PathBuf {

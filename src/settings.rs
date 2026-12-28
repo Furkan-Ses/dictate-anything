@@ -471,6 +471,7 @@ fn changed(config: &Config, changes: Value) -> Result<Config> {
     merge(&mut all, changes);
     let new: Config = serde_json::from_value(all)?;
     new.validate()?;
+    models::check_language(&new)?;
     for key in [Some(new.hotkey), new.cleanup.hotkey].into_iter().flatten() {
         key.usable_here()?;
     }
