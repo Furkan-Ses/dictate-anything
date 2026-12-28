@@ -12,7 +12,7 @@ Settings live in `config.toml`; `dictate config path` prints where. Change them 
 | `fallback` | unset | Engine used when `engine` fails before any text was typed |
 | `languages` | empty | Two-letter codes, comma separated. Empty means detect |
 | `vocabulary` | empty | Names and terms to spell your way, comma separated |
-| `hotkey` | `right_ctrl`, macOS `right_alt` | Key or combination to hold, see [Hotkey](#hotkey) |
+| `hotkey` | `right_ctrl`, macOS `right_option` | Key or combination to hold, see [Hotkey](#hotkey) |
 | `live` | `true` | Type while you speak; `false` types everything at the end |
 | `remove_fillers` | `true` | Leave out sounds like "um", for the languages in `languages` (English, German, French, Turkish) |
 | `microphone` | unset | Microphone name as shown by `dictate doctor`; unset is the system default |

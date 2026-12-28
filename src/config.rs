@@ -446,19 +446,34 @@ impl Part {
     }
 }
 
+/// What the keyboards of this system call the two keys. All names are understood everywhere.
+const ALT: &str = if cfg!(target_os = "macos") {
+    "option"
+} else {
+    "alt"
+};
+const SUPER: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else if cfg!(windows) {
+    "win"
+} else {
+    "super"
+};
+
 impl std::fmt::Display for Part {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match *self {
             Self::Ctrl => f.write_str("ctrl"),
-            Self::Alt => f.write_str("alt"),
+            Self::Alt => f.write_str(ALT),
             Self::Shift => f.write_str("shift"),
-            Self::Super => f.write_str("super"),
+            Self::Super => f.write_str(SUPER),
             Self::Key(Key::Letter(c)) => write!(f, "{}", char::from(c)),
             Self::Key(Key::Digit(n)) => write!(f, "{n}"),
             Self::Key(Key::F(n)) => write!(f, "f{n}"),
             Self::Key(key) => {
                 let name = KEY_NAMES.iter().find(|(_, k)| *k == key);
-                f.write_str(name.map_or("?", |(n, _)| n))
+                let name = name.map_or("?", |(n, _)| n);
+                f.write_str(&name.replace("alt", ALT).replace("super", SUPER))
             }
         }
     }
@@ -935,8 +950,9 @@ mod tests {
             ("left_ctrl+right_ctrl", "left_ctrl+right_ctrl"),
             ("pause", "pause"),
         ] {
+            let canonical = canonical.replace("alt", ALT).replace("super", SUPER);
             assert_eq!(hotkey(written), canonical, "{written}");
-            assert_eq!(hotkey(canonical), canonical);
+            assert_eq!(hotkey(&canonical), canonical);
         }
     }
 

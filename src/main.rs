@@ -944,7 +944,8 @@ mod tests {
     #[test]
     fn every_suggestion_can_be_chosen() {
         for (keys, _) in SUGGESTIONS {
-            assert!(parse_hotkey(keys).is_ok(), "{keys}");
+            // Shown under the same name afterwards.
+            assert_eq!(parse_hotkey(keys).unwrap().to_string(), *keys);
         }
     }
 
