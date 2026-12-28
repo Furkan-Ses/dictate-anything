@@ -135,7 +135,7 @@ pub fn is_installed(model: &Model) -> bool {
 pub async fn download(model: &Model, mut progress: impl FnMut(u64, u64)) -> Result<()> {
     crate::config::create_private_dir(&data_dir())?;
     let dir = models_dir();
-    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    crate::config::create_private_dir(&dir)?;
     let client = client(true)?;
     if !vad_path().is_file() {
         let part = dir.join("silero_vad.part");
@@ -239,7 +239,12 @@ async fn fetch(
     if total > max_bytes {
         bail!("the download is larger than expected ({total} bytes). {retry}");
     }
-    let mut file = std::fs::File::create(part).map_err(|e| full_disk(e, part))?;
+    let _ = std::fs::remove_file(part);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(part).map_err(|e| full_disk(e, part))?;
     let mut hash = Sha256::new();
     let mut done = 0u64;
     let stream_result: Result<()> = async {
@@ -475,5 +480,30 @@ mod tests {
             assert!(err.contains("unsafe"), "{err}");
             assert!(!models.join("m").exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fetch_writes_private_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let body = b"model-bytes".to_vec();
+        let url = serve(body.clone(), body.len()).await;
+        let part = dir.path().join("m.part");
+        fetch(
+            &client(false).unwrap(),
+            &url,
+            &hex(&body),
+            1024,
+            &part,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(&part).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }

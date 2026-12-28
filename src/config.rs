@@ -636,6 +636,20 @@ fn read_credentials() -> Result<BTreeMap<String, String>> {
     }
 }
 
+/// Removes cloud API key variables from external helper commands that never need them.
+pub(crate) fn clear_key_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    for engine in [
+        EngineKind::ElevenLabs,
+        EngineKind::Soniox,
+        EngineKind::OpenAi,
+    ] {
+        if let Some(var) = engine.key_variable() {
+            cmd.env_remove(var);
+        }
+    }
+    cmd
+}
+
 /// Creates `dir` for the current user only. A folder that exists keeps its permissions: it may be
 /// one the user chose, and the files in it are private by themselves.
 pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
@@ -802,5 +816,21 @@ mod tests {
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_key_env_strips_api_keys_from_child_process() {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args([
+            "-c",
+            "printf '%s|%s|%s' \"$ELEVENLABS_API_KEY\" \"$SONIOX_API_KEY\" \"$OPENAI_API_KEY\"",
+        ])
+        .env("ELEVENLABS_API_KEY", "secret-1")
+        .env("SONIOX_API_KEY", "secret-2")
+        .env("OPENAI_API_KEY", "secret-3");
+        clear_key_env(&mut cmd);
+        let out = cmd.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "||");
     }
 }

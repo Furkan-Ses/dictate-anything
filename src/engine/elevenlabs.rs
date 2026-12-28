@@ -80,7 +80,7 @@ fn message(samples: &[i16], commit: bool) -> Message {
     )
 }
 
-fn explain(kind: &str, detail: &str) -> anyhow::Error {
+fn explain(kind: &str, detail: &str, secret: &str) -> anyhow::Error {
     let what = match kind {
         "auth_error" if detail.contains("permission") => format!(
             "the key may not use speech to text. Allow it for the key in your ElevenLabs \
@@ -94,7 +94,7 @@ fn explain(kind: &str, detail: &str) -> anyhow::Error {
         "unaccepted_terms" => "accept the terms in your ElevenLabs account first".into(),
         _ => "the service reported an error. Try again in a moment".into(),
     };
-    let detail = wire::safe_detail(detail);
+    let detail = wire::safe_detail(detail, secret);
     anyhow!("elevenlabs: {what} ({kind}: {detail})")
 }
 
@@ -188,7 +188,7 @@ async fn transcribe_at(
                     | "resource_exhausted" | "session_time_limit_exceeded" | "input_error"
                     | "invalid_request" | "chunk_size_exceeded" | "insufficient_audio_activity"
                     | "transcriber_error" => {
-                        return Err(explain(&event.message_type, &event.error));
+                        return Err(explain(&event.message_type, &event.error, key));
                     }
                     _ => {}
                 }
@@ -315,12 +315,33 @@ mod tests {
 
     #[test]
     fn explain_bounds_and_sanitizes_server_error_detail() {
-        let msg = explain("error", &format!("\x1b[31m{}\r\n", "x".repeat(1000))).to_string();
+        let msg = explain("error", &format!("\x1b[31m{}\r\n", "x".repeat(1000)), "k").to_string();
         assert!(msg.len() < 400, "unbounded error length: {}", msg.len());
         assert!(
             !msg.chars().any(char::is_control),
             "control chars in error: {msg:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn error_event_redacts_echoed_api_key() {
+        let key = "sk_CANARYKEY_elevenlabs_1234";
+        let url = mock::websocket(Duration::ZERO, move |mut s| async move {
+            mock::send(
+                &mut s,
+                &format!(r#"{{"message_type":"auth_error","error":"Invalid key: {key}"}}"#),
+            )
+            .await;
+            mock::next(&mut s).await;
+        })
+        .await;
+        let (updates, _seen) = mpsc::unbounded_channel();
+        let err = transcribe_at(&url, key, &Config::default(), mock::audio(100), updates)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains(key), "key leaked in error: {err}");
+        assert!(err.contains("[redacted]"), "{err}");
     }
 
     #[tokio::test]

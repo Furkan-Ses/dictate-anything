@@ -116,7 +116,7 @@ pub(crate) async fn transcribe_at(
         let status = response.status();
         if !status.is_success() {
             let body = wire::read_error_body(response).await;
-            return Err(wire::refused(KIND, status.as_u16(), &body));
+            return Err(wire::refused(KIND, status.as_u16(), &body, key));
         }
         let body = wire::read_body(KIND, response, MAX_TEXT).await?;
         let value: serde_json::Value = serde_json::from_str(&body)
@@ -239,5 +239,21 @@ mod tests {
         });
         let err = run(&url, 100).await.unwrap_err().to_string();
         assert!(err.contains("too long"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn error_body_redacts_echoed_api_key() {
+        let key = "sk_CANARYKEY_openai_9012";
+        let url = serve(vec![Some((
+            401,
+            r#"{"error":{"message":"Incorrect API key provided: Bearer sk_CANARYKEY_openai_9012"}}"#,
+        ))])
+        .await;
+        let err = transcribe_at(&url, key, &Config::default(), mock::audio(100))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains(key), "key leaked in error: {err}");
+        assert!(err.contains("[redacted]"), "{err}");
     }
 }
