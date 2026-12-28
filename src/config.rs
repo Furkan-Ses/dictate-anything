@@ -697,6 +697,14 @@ impl Config {
             match root.try_into::<Self>() {
                 Ok(new) => {
                     new.validate_hotkeys()?;
+                    let is_code = |l: &String| {
+                        matches!(l.len(), 2 | 3) && l.bytes().all(|b| b.is_ascii_lowercase())
+                    };
+                    if name == "languages"
+                        && let Some(l) = new.languages.iter().find(|l| !is_code(l))
+                    {
+                        bail!("'{l}' is not a language code. Examples: en, de, tr");
+                    }
                     *self = new;
                     return Ok(());
                 }
@@ -882,6 +890,8 @@ mod tests {
         assert_eq!(c.engine, EngineKind::ElevenLabs);
         assert_eq!(c.fallback, Some(EngineKind::Local));
         assert_eq!(c.languages, ["en", "tr"]);
+        assert!(c.set("languages", "turkish").is_err());
+        assert!(c.set("languages", "en-US").is_err());
         assert_eq!(c.vocabulary, ["Kubernetes"]);
         assert_eq!(c.overlay.scale, 1.5);
         assert!(!c.live);

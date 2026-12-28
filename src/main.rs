@@ -1,4 +1,4 @@
-use std::io::{IsTerminal, Read};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -384,8 +384,70 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The two questions of a first setup by hand: languages and engine. Enter takes the default.
+fn ask(config: &mut Config, input: &mut impl BufRead, out: &mut impl Write) -> Result<()> {
+    let mut answer = |question: &str| -> Result<String> {
+        write!(out, "{question}")?;
+        out.flush()?;
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            bail!("setup was not finished. Run it again: {COMMAND} setup");
+        }
+        Ok(line.trim().to_lowercase())
+    };
+    loop {
+        let languages = answer(
+            "\n1/2  Which languages do you speak? Two letters each, for example en or en,tr [en]: ",
+        )?;
+        let languages = if languages.is_empty() {
+            "en"
+        } else {
+            &languages
+        };
+        match config.set("languages", languages) {
+            Ok(()) if !config.languages.is_empty() => break,
+            Ok(()) => {}
+            Err(e) => println!("{e:#}"),
+        }
+    }
+    let megabytes = models::choose(config)?.download_mb;
+    let question = format!(
+        "\n2/2  What should turn your speech into text?\n\
+         \x20 1  This computer. Free, no account, your voice stays here. Downloads {megabytes} MB.\n\
+         \x20 2  ElevenLabs. Words appear as you say them. Needs your own API key, and your voice\n\
+         \x20    is sent to them. There is a free plan, not for commercial use.\n\
+         Choose 1 or 2 [1]: "
+    );
+    config.engine = loop {
+        match answer(&question)?.as_str() {
+            "" | "1" => break EngineKind::Local,
+            "2" => break EngineKind::ElevenLabs,
+            _ => println!("Please type 1 or 2."),
+        }
+    };
+    if config.engine == EngineKind::ElevenLabs && config::api_key(config.engine).is_err() {
+        println!(
+            "\nCreate a key that allows only Speech to Text: \
+             https://elevenlabs.io/app/developers/api-keys"
+        );
+    }
+    Ok(())
+}
+
 async fn setup(options: Setup) -> Result<ExitCode> {
     let mut config = Config::load()?;
+    let first_by_hand = options.engine.is_none()
+        && options.language.is_empty()
+        && !config::config_path().exists()
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal();
+    if first_by_hand {
+        ask(
+            &mut config,
+            &mut std::io::stdin().lock(),
+            &mut std::io::stdout(),
+        )?;
+    }
     if let Some(engine) = options.engine {
         config.engine = engine;
     }
@@ -720,7 +782,7 @@ fn report(checks: &[Check], json: bool) -> Result<ExitCode> {
             serde_json::to_string_pretty(&serde_json::json!({ "ok": ok, "checks": checks }))?
         );
     } else {
-        for c in checks {
+        for (i, c) in checks.iter().enumerate() {
             println!(
                 "{} {:<12} {}",
                 if c.ok { "ok  " } else { "FAIL" },
@@ -728,7 +790,11 @@ fn report(checks: &[Check], json: bool) -> Result<ExitCode> {
                 c.detail
             );
             if let Some(fix) = &c.fix {
-                println!("     fix:         {fix}");
+                // One command often fixes several checks, and it can be long.
+                match checks[..i].iter().find(|b| b.fix.as_ref() == Some(fix)) {
+                    Some(before) => println!("     fix:         same as {}", before.name),
+                    None => println!("     fix:         {fix}"),
+                }
             }
         }
     }
@@ -836,6 +902,26 @@ fn demo() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_setup_takes_two_answers() {
+        let run = |typed: &str| {
+            let mut config = Config::default();
+            ask(&mut config, &mut typed.as_bytes(), &mut Vec::new())
+                .map(|()| (config.languages.join(","), config.engine))
+        };
+        assert_eq!(run("\n\n").unwrap(), ("en".into(), EngineKind::Local));
+        assert_eq!(
+            run("tr, EN\n2\n").unwrap(),
+            ("tr,en".into(), EngineKind::ElevenLabs)
+        );
+        // A wrong answer is asked again; no answer at all changes nothing.
+        assert_eq!(
+            run("turkish please\nnone\ntr\n7\n1\n").unwrap(),
+            ("tr".into(), EngineKind::Local)
+        );
+        assert!(run("tr\n").is_err());
+    }
 
     #[test]
     fn every_suggestion_can_be_chosen() {

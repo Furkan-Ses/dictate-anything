@@ -38,7 +38,7 @@ Windows:
 irm https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.ps1 | iex
 ```
 
-The program goes to `~/.local/bin/dictate` or `%LOCALAPPDATA%\Programs\dictate-anything\dictate.exe`. If `dictate` is not found by name, use that full path. If the download fails because there is no release, build from source: [docs/install.md](docs/install.md#build-from-source).
+The program goes to `~/.local/bin/dictate` or `%LOCALAPPDATA%\Programs\dictate-anything\dictate.exe`. If `dictate` is not found by name, use that full path. In an interactive terminal the installer then asks two questions; stop there with Ctrl+C, the program is already installed. If the download fails because there is no release, build from source: [docs/install.md](docs/install.md#build-from-source).
 
 ### 4. API key (cloud engines only)
 

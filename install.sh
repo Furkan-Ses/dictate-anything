@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.sh | sh
 #   curl -fsSL .../install.sh | sh -s -- --engine local --language en
 #
-# Arguments are passed to `dictate setup`.
+# Arguments are passed to `dictate setup`. Without any, a first install in a terminal asks two questions.
 # DICTATE_VERSION      install this version (for example 0.1.0) instead of the latest
 # DICTATE_INSTALL_DIR  install here instead of ~/.local/bin
 # DICTATE_BASE_URL     download from another releases address
@@ -88,6 +88,8 @@ main() {
         fail "the archive has no dictate program"
     fi
     mkdir -p "$dir"
+    first=yes
+    [ ! -e "$dir/dictate" ] || first=no
     for file in "$tmp/files/dictate" "$tmp/files/"*.so* "$tmp/files/"*.dylib; do
         # A link in an archive could point at any file of yours.
         if [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
@@ -116,9 +118,12 @@ main() {
 
     if [ $# -gt 0 ]; then
         "$dir/dictate" setup "$@"
+    elif [ $first = yes ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
+        # Standard input is this script when it comes through a pipe.
+        "$dir/dictate" setup </dev/tty
     else
-        echo "Next, choose an engine and language, for example:"
-        echo "  $command setup --engine local --language en"
+        echo "New here? Run: $command setup"
+        echo "Updated? Restart it with: $command service install"
     fi
 }
 

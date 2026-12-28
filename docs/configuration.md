@@ -93,7 +93,7 @@ When the two larger ones were wrong, they kept both versions ("Tuesday, Wednesda
 
 | Command | Does |
 |---|---|
-| `dictate setup [--engine E] [--language L] [--hotkey K] [--no-service]` | Choose an engine, download what it needs, start at login |
+| `dictate setup [--engine E] [--language L] [--hotkey K] [--no-service]` | Choose an engine, download what it needs, start at login. The first time, without `--engine` and `--language`, it asks |
 | `dictate doctor [--json]` | Check everything and say how to fix it |
 | `dictate hotkey [keys]` | Show the hotkey with suggestions, or choose another |
 | `dictate run` | Run in the foreground |

@@ -24,11 +24,7 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.ps1 | iex
 ```
 
-Then pick your language. This sets up the offline engine, which needs no account:
-
-```sh
-dictate setup --engine local --language en
-```
+It asks two questions: which languages you speak, and whether speech is recognised on your computer (free, no account) or by ElevenLabs with your own API key (word by word). Then it starts, and starts again at every login.
 
 Or ask your AI coding agent. Copy this sentence:
 
@@ -174,7 +170,7 @@ Handy is a good choice if you want a desktop app with a window. dictate-anything
 ## FAQ
 
 **How do I get voice typing on Ubuntu with Wayland?**
-Run the install command above, then `dictate setup`, then `dictate doctor`. It lists anything your desktop still needs.
+Run the install command above. At the end it lists anything your desktop still needs; `dictate doctor` shows the list again.
 
 **Is there an open-source Wispr Flow alternative for Linux?**
 Wispr Flow now has its own Linux app. If you want open source, or speech recognition that runs offline, this project and the ones in the table are options.

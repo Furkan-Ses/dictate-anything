@@ -3,7 +3,7 @@
 #   irm https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.ps1 | iex
 #   & ([scriptblock]::Create((irm <same address>))) --engine local --language en
 #
-# Arguments are passed to `dictate setup`.
+# Arguments are passed to `dictate setup`. Without any, a first install in a terminal asks two questions.
 # $env:DICTATE_VERSION      install this version (for example 0.1.0) instead of the latest
 # $env:DICTATE_INSTALL_DIR  install here instead of %LOCALAPPDATA%\Programs\dictate-anything
 # $env:DICTATE_BASE_URL     download from another releases address
@@ -46,6 +46,7 @@ function Install-Dictate {
         Expand-Archive $zip -DestinationPath $files
         if (-not (Test-Path (Join-Path $files 'dictate.exe'))) { throw 'the archive has no dictate.exe' }
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $first = -not (Test-Path (Join-Path $dir 'dictate.exe'))
         foreach ($file in Get-ChildItem $files -File | Where-Object { $_.Extension -in '.exe', '.dll' }) {
             $to = Join-Path $dir $file.Name
             if (Test-Path $to) {
@@ -83,9 +84,12 @@ function Install-Dictate {
     if ($setup.Count -gt 0) {
         & $exe setup @setup
         if ($LASTEXITCODE -ne 0) { throw 'dictate setup did not finish; the lines above say why' }
+    } elseif ($first -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+        & $exe setup
+        if ($LASTEXITCODE -ne 0) { throw 'dictate setup did not finish; the lines above say why' }
     } else {
-        Write-Host 'Next, choose an engine and language, for example:'
-        Write-Host '  dictate setup --engine local --language en'
+        Write-Host 'New here? Run: dictate setup'
+        Write-Host 'Updated? Restart it with: dictate service install'
     }
 }
 

@@ -14,9 +14,9 @@ Windows (x86_64), in PowerShell:
 irm https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.ps1 | iex
 ```
 
-The installer downloads the latest release, checks its SHA-256 and installs to `~/.local/bin`, or on Windows to `%LOCALAPPDATA%\Programs\dictate-anything` (added to your user PATH). No `sudo`. Run it again to update.
+The installer downloads the latest release, checks its SHA-256 and installs to `~/.local/bin`, or on Windows to `%LOCALAPPDATA%\Programs\dictate-anything` (added to your user PATH). No `sudo`. A first install in a terminal then runs `dictate setup`, which asks for your languages and engine. Run the installer again to update, then `dictate service install` to restart.
 
-Install and set up in one go:
+Without questions:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.sh | sh -s -- --engine local --language en
