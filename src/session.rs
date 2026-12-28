@@ -188,7 +188,7 @@ struct Dictation {
 
 struct Work {
     engine: JoinHandle<Result<String>>,
-    typing: JoinHandle<Typed>,
+    typed: oneshot::Receiver<Typed>,
     full_text: oneshot::Sender<Option<String>>,
     cancelled: Arc<AtomicBool>,
 }
@@ -245,13 +245,16 @@ impl Studio {
         let typist = self.typist.clone();
         let flag = cancelled.clone();
         let live = self.config.live;
-        let typing = tokio::task::spawn_blocking(move || {
+        let (typed_tx, typed) = oneshot::channel();
+        tokio::task::spawn_blocking(move || {
             let mut typist = typist.lock().unwrap_or_else(|e| e.into_inner());
-            type_text(&mut *typist, updates, full_text_rx, &flag, live)
+            let _ = typed_tx.send(type_text(&mut *typist, updates, full_text_rx, &flag, live));
+            // Putting the clipboard back takes a moment; nobody has to wait for it.
+            typist.finish();
         });
         d.work = Some(Work {
             engine,
-            typing,
+            typed,
             full_text,
             cancelled,
         });
@@ -335,7 +338,7 @@ async fn finish(
         Err(e) => (None, Some(e)),
     };
     let _ = work.full_text.send(text.clone());
-    let typed = work.typing.await?;
+    let typed = work.typed.await.context("typing stopped unexpectedly")?;
     if let Some(e) = error {
         let kept = keep_failed(&samples).map_or_else(
             |e| format!("the recording could not be kept: {e:#}"),
@@ -398,7 +401,6 @@ trait Keyboard {
     fn focused_app(&self) -> Option<String>;
     fn ready(&mut self) -> bool;
     fn type_text(&mut self, text: &str) -> Result<()>;
-    fn finish(&mut self);
     fn copy(&mut self, text: &str) -> Result<()>;
 }
 
@@ -411,9 +413,6 @@ impl Keyboard for Typist {
     }
     fn type_text(&mut self, text: &str) -> Result<()> {
         self.type_text(text)
-    }
-    fn finish(&mut self) {
-        self.finish();
     }
     fn copy(&mut self, text: &str) -> Result<()> {
         self.copy(text)
@@ -489,7 +488,6 @@ fn type_text(
         &mut waiting,
         &mut out,
     );
-    keyboard.finish();
 
     if let (Some(problem), Some(full)) = (&mut out.problem, &full)
         && !cancelled.load(Ordering::Acquire)
@@ -511,7 +509,6 @@ mod tests {
         ready: bool,
         typed: Vec<String>,
         clipboard: String,
-        finished: bool,
     }
 
     impl Keyboard for Fake {
@@ -533,9 +530,6 @@ mod tests {
             self.typed.push(text.into());
             Ok(())
         }
-        fn finish(&mut self) {
-            self.finished = true;
-        }
         fn copy(&mut self, text: &str) -> Result<()> {
             self.clipboard = text.into();
             Ok(())
@@ -548,7 +542,6 @@ mod tests {
             ready: true,
             typed: vec![],
             clipboard: String::new(),
-            finished: false,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (full_tx, full_rx) = oneshot::channel();
@@ -565,7 +558,6 @@ mod tests {
         });
         let typed = type_text(&mut fake, rx, full_rx, &AtomicBool::new(cancel), live);
         sender.join().unwrap();
-        assert!(fake.finished);
         (fake, typed)
     }
 

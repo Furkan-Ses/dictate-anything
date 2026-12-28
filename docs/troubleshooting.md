@@ -20,6 +20,23 @@ dictate doctor
 - If you moved to another app while it was typing, the text is on your clipboard.
 - Retry the recording: `dictate transcribe --last`.
 
+## Linux: the text appears only when I let go of the key
+
+A held Ctrl, Alt or Super key would turn the text into shortcuts, so it waits. Go hands-free (tap the key twice), or hold a key that is no modifier: `dictate config set hotkey pause`, then `dictate service install`.
+
+## Linux: it does not start after I log in again
+
+Small window managers such as Sway or i3 often never tell systemd that a graphical session has started. Add this to their startup file:
+
+```sh
+systemctl --user import-environment DISPLAY WAYLAND_DISPLAY
+systemctl --user start dictate-anything
+```
+
+## Linux: a black box around the indicator
+
+X11 needs a compositor such as picom for transparency. Or switch the indicator off: `dictate config set overlay.enabled false`.
+
 ## The engine fails
 
 - Cloud: store the key again with `dictate key set <engine>`, and check the account's remaining credit on the provider's site.
