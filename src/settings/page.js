@@ -220,9 +220,16 @@ function show(fresh) {
 }
 
 // Nothing can be changed while something is saved, or the answer would overwrite it.
+let working = false;
 async function busy(button, work) {
-  button.disabled = $('main').inert = true;
-  try { await work(); } finally { button.disabled = $('main').inert = false; }
+  if (working) return;
+  const block = (on) => {
+    working = on;
+    for (const el of [$('header'), $('main')]) el.inert = on;
+    for (const el of [button, $('#save'), $('#discard')]) el.disabled = on;
+  };
+  block(true);
+  try { await work(); } finally { block(false); button.focus(); }
 }
 
 // Only what differs, also inside a group. Replacements always go as a whole.

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::engine::wire::endpoint;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -657,6 +658,10 @@ impl Config {
             |l: &String| matches!(l.len(), 2 | 3) && l.bytes().all(|b| b.is_ascii_lowercase());
         if let Some(l) = self.languages.iter().find(|l| !is_code(l)) {
             bail!("'{l}' is not a language code. Examples: en, de, tr");
+        }
+        endpoint("openai", "openai.url", &self.openai.url, "")?;
+        if let Some(url) = self.cleanup.url() {
+            endpoint("cleanup", "cleanup.url", url, "")?;
         }
         self.validate_hotkeys()
     }

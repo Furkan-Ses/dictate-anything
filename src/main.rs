@@ -700,32 +700,33 @@ async fn checks(config: &Config) -> Vec<Check> {
             Check::failed("engine", format!("{}: {e:#}", config.engine.name()), fix)
         }
     });
-    all.push(match audio::microphones(config.microphone.as_deref()) {
-        Ok((current, others)) if others.len() > 1 => Check::ok(
-            "microphone",
-            format!(
-                "{current} (also: {})",
-                others
-                    .iter()
-                    .filter(|o| **o != current)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
+    all.push(
+        match tokio::task::block_in_place(|| audio::microphones(config.microphone.as_deref())) {
+            Ok((current, others)) if others.len() > 1 => Check::ok(
+                "microphone",
+                format!(
+                    "{current} (also: {})",
+                    others
+                        .iter()
+                        .filter(|o| **o != current)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             ),
-        ),
-        Ok((current, _)) => Check::ok("microphone", current),
-        Err(e) => Check::failed(
-            "microphone",
-            format!("{e:#}"),
-            match &config.microphone {
-                Some(_) => format!("{COMMAND} config set microphone none"),
-                None => {
-                    "connect a microphone and allow apps to use it in the system settings".into()
-                }
-            },
-        ),
-    });
-    all.extend(platform::checks(config));
+            Ok((current, _)) => Check::ok("microphone", current),
+            Err(e) => Check::failed(
+                "microphone",
+                format!("{e:#}"),
+                match &config.microphone {
+                    Some(_) => format!("{COMMAND} config set microphone none"),
+                    None => "connect a microphone and allow apps to use it in the system settings"
+                        .into(),
+                },
+            ),
+        },
+    );
+    all.extend(tokio::task::block_in_place(|| platform::checks(config)));
     if config.cleanup.any_set() {
         all.push(cleanup_check(config).await);
     }

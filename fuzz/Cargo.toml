@@ -12,7 +12,7 @@ arbitrary = { version = "1", features = ["derive"] }
 libfuzzer-sys = "0.4"
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "io-util", "sync", "time"] }
-toml = "0.8"
+toml = "1"
 
 [dependencies.dictate-anything]
 path = ".."

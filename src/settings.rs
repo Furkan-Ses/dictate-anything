@@ -6,6 +6,7 @@
 //! ticket in the address that was opened. Stored API keys are never sent to the page.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -57,6 +58,8 @@ struct Download {
     percent: u64,
     done: bool,
     error: Option<String>,
+    #[serde(skip)]
+    start_after: bool,
 }
 
 impl Download {
@@ -135,24 +138,31 @@ fn open_browser(address: &str) -> bool {
 
 /// Whether the other end of a connection belongs to the user who runs this program.
 #[cfg(target_os = "linux")]
-fn same_user(theirs: u16, ours: u16) -> bool {
+fn same_user(theirs: SocketAddr, ours: SocketAddr) -> bool {
     std::fs::read_to_string("/proc/net/tcp")
         .is_ok_and(|table| owner(&table, theirs, ours).is_some_and(|uid| uid == ipc::current_uid()))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn same_user(_: u16, _: u16) -> bool {
+fn same_user(_: SocketAddr, _: SocketAddr) -> bool {
     true
 }
 
-/// The user of the connection from `local` to `remote` in Linux's table of connections.
+/// The user of the open connection `from` one address `to` another in Linux's table. Both must
+/// match in full: 127.0.0.2 can use a port that 127.0.0.1 is using.
 #[cfg(target_os = "linux")]
-fn owner(table: &str, local: u16, remote: u16) -> Option<u32> {
-    let port = |address: &str| u16::from_str_radix(address.rsplit(':').next()?, 16).ok();
-    table.lines().skip(1).find_map(|line| {
+fn owner(table: &str, from: SocketAddr, to: SocketAddr) -> Option<u32> {
+    let text = |address: SocketAddr| match address.ip() {
+        std::net::IpAddr::V4(ip) => {
+            let ip = u32::from_ne_bytes(ip.octets());
+            Some(format!("{ip:08X}:{:04X}", address.port()))
+        }
+        std::net::IpAddr::V6(_) => None,
+    };
+    let wanted = [text(from)?, text(to)?, "01".into()];
+    table.lines().find_map(|line| {
         let fields: Vec<_> = line.split_whitespace().collect();
-        (port(fields.get(1)?)? == local && port(fields.get(2)?)? == remote)
-            .then(|| fields.get(7)?.parse().ok())?
+        (fields.get(1..4)? == wanted).then(|| fields.get(7)?.parse().ok())?
     })
 }
 
@@ -174,7 +184,7 @@ impl Page {
             tokio::select! {
                 accepted = listener.accept() => {
                     let Ok((stream, peer)) = accepted else { continue };
-                    if !same_user(peer.port(), self.port) {
+                    if !same_user(peer, SocketAddr::from(([127, 0, 0, 1], self.port))) {
                         continue;
                     }
                     let page = self.clone();
@@ -298,7 +308,7 @@ impl Page {
             ),
             (KeyTarget::Cleanup, old.cleanup.url(), new.cleanup.url()),
         ] {
-            let moved = before.is_some() && host(before)? != host(after)?;
+            let moved = before.is_some() && host(before) != host(after);
             if moved && !keys.contains_key(target.name()) {
                 keys.insert(target.name(), None);
             }
@@ -367,11 +377,15 @@ impl Page {
         };
         {
             let mut download = lock(&self.download);
-            if download.as_ref().is_some_and(Download::active) {
+            if let Some(d) = &mut *download
+                && d.active()
+            {
+                d.start_after |= start_after;
                 return Ok(true);
             }
             *download = Some(Download {
                 name: model.name,
+                start_after,
                 ..Download::default()
             });
         }
@@ -385,6 +399,7 @@ impl Page {
             .await;
             if result.is_ok() {
                 let _one = page.writing.lock().await;
+                let start_after = lock(&page.download).as_ref().is_some_and(|d| d.start_after);
                 result = if start_after {
                     start().await
                 } else {
@@ -505,12 +520,9 @@ fn needs_key(engine: EngineKind, given: &BTreeMap<&str, Option<String>>) -> Resu
 }
 
 /// Scheme, host and port of an address.
-fn host(url: Option<&str>) -> Result<Option<String>> {
-    url.map(|url| {
-        let parsed = reqwest::Url::parse(url).with_context(|| format!("'{url}' is no address"))?;
-        Ok(parsed.origin().ascii_serialization())
-    })
-    .transpose()
+fn host(url: Option<&str>) -> Option<String> {
+    let parsed = reqwest::Url::parse(url?).ok()?;
+    Some(parsed.origin().ascii_serialization())
 }
 
 async fn state() -> Result<Value> {
@@ -639,17 +651,24 @@ mod tests {
     #[tokio::test]
     async fn a_connection_shows_its_user() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let ours = listener.local_addr().unwrap().port();
-        let _client = tokio::net::TcpStream::connect(("127.0.0.1", ours))
-            .await
-            .unwrap();
+        let ours = listener.local_addr().unwrap();
+        let _client = tokio::net::TcpStream::connect(ours).await.unwrap();
         let (_stream, peer) = listener.accept().await.unwrap();
-        assert!(same_user(peer.port(), ours));
-        assert!(!same_user(peer.port(), 1));
-        let table = "sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid\n\
-                     0: 0100007F:1F90 0100007F:0050 01 00000000:00000000 00:00000000 00000000 1001 0 5";
-        assert_eq!(owner(table, 0x1F90, 80), Some(1001));
-        assert_eq!(owner(table, 80, 0x1F90), None);
+        assert!(same_user(peer, ours));
+        // Someone else on another loopback address, with the same port.
+        assert!(!same_user(
+            SocketAddr::from(([127, 0, 0, 2], peer.port())),
+            ours
+        ));
+
+        let row = |state| {
+            let ip = u32::from_ne_bytes([127, 0, 0, 1]);
+            format!("0: {ip:08X}:1F90 {ip:08X}:0050 {state} 0:0 00:0 0 1001 0 5")
+        };
+        let at = |port| SocketAddr::from(([127, 0, 0, 1], port));
+        assert_eq!(owner(&row("01"), at(0x1F90), at(80)), Some(1001));
+        assert_eq!(owner(&row("01"), at(80), at(0x1F90)), None);
+        assert_eq!(owner(&row("06"), at(0x1F90), at(80)), None);
     }
 
     #[test]
@@ -674,6 +693,8 @@ mod tests {
             json!({ "hotkey": "a" }),
             json!({ "engine": "nonsense" }),
             json!({ "surprise": 1 }),
+            json!({ "openai": { "url": "http://example.org/v1" } }),
+            json!({ "cleanup": { "url": "nonsense" } }),
             json!({ "cleanup": { "hotkey": old.hotkey.to_string() } }),
             json!([]),
         ] {
