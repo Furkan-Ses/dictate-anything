@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use super::keys::{Keyboards, key_code};
+use super::keys::{Keyboards, codes, key_code};
 use crate::config::{APP, COMMAND, Config};
 use crate::ipc::{self, Request};
 use crate::platform::Check;
@@ -43,19 +43,29 @@ pub fn checks(config: &Config) -> Vec<Check> {
         )
     });
 
-    let mut keyboards = Keyboards::new(key_code(config.hotkey));
+    let mut keyboards = Keyboards::new(codes(config.hotkey));
     keyboards.refresh();
-    all.push(match keyboards.iter_mut().count() {
-        0 => Check::failed(
+    // Each part must be on some keyboard.
+    let complete = config.hotkey.parts().all(|part| {
+        part.keys().into_iter().filter_map(key_code).any(|code| {
+            keyboards
+                .iter_mut()
+                .any(|k| k.device.supported_keys().is_some_and(|s| s.contains(code)))
+        })
+    });
+    all.push(if complete {
+        let n = keyboards.iter_mut().count();
+        Check::ok("keyboard", format!("{} on {n} device(s)", config.hotkey))
+    } else {
+        Check::failed(
             "keyboard",
             format!(
-                "no readable keyboard has the key {}; allow access, or choose another key with \
-                 `{COMMAND} config set hotkey <key>`",
+                "no readable keyboard has {}; allow access, or choose another with \
+                 `{COMMAND} hotkey <keys>`",
                 config.hotkey
             ),
             permission_fix(),
-        ),
-        n => Check::ok("keyboard", format!("{} on {n} device(s)", config.hotkey)),
+        )
     });
 
     all.push(

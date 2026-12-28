@@ -61,7 +61,7 @@ ElevenLabs:
 dictate setup --engine elevenlabs --language en
 ```
 
-Several languages: `--language en,tr`. Another key to hold: `--hotkey f9`. Without starting at login: `--no-service`. It is safe to run again. The offline setup downloads a model, which can take several minutes.
+Several languages: `--language en,tr`. Another key or combination to hold: `--hotkey ctrl+super`. Without starting at login: `--no-service`. It is safe to run again. The offline setup downloads a model, which can take several minutes.
 
 ### 6. What needs the user's own click
 
@@ -94,6 +94,8 @@ Output shape (exit code 1 if anything failed):
 | any other | Apply its `fix` |
 
 The `engine` check does not prove that a cloud key is accepted. Finish by asking the user to click into a text field, hold Right Ctrl (macOS: Right Option), say a sentence and release. Only then report success.
+
+In that final message also offer, without asking a question, that they can hold a different key or combination: `dictate hotkey` lists suggestions and `dictate hotkey <keys>` changes it.
 
 ### Uninstall
 

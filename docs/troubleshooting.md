@@ -11,7 +11,7 @@ dictate doctor
 - `dictate status` should answer `idle`. If not, run `dictate service install`.
 - Linux: watching a key needs permission on many desktops, especially Wayland. Follow the fix `doctor` prints.
 - macOS: allow it under System Settings > Privacy & Security (Accessibility, Input Monitoring), then `dictate service install`.
-- Your keyboard may not have the key: `dictate setup --hotkey f9`.
+- Your keyboard may not have the key: `dictate hotkey` suggests others, `dictate hotkey f9` chooses one.
 - Or bind `dictate toggle` to a shortcut in your desktop settings.
 
 ## The indicator appears but no text is typed
@@ -22,7 +22,7 @@ dictate doctor
 
 ## Linux: the text appears only when I let go of the key
 
-A held Ctrl, Alt or Super key would turn the text into shortcuts, so it waits. Go hands-free (tap the key twice), or hold a key that is no modifier: `dictate config set hotkey pause`, then `dictate service install`.
+A held Ctrl, Alt or Super key would turn the text into shortcuts, so it waits. Go hands-free (tap the key twice), or hold a key that is no modifier: `dictate hotkey pause`.
 
 ## Linux: it does not start after I log in again
 
