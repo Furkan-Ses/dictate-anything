@@ -19,10 +19,10 @@ use objc2_core_foundation::{
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
     CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
-    CGPreflightListenEventAccess, CGRequestListenEventAccess, CGWindowListCopyWindowInfo,
-    CGWindowListOption,
+    CGPreflightListenEventAccess, CGPreflightPostEventAccess, CGRequestListenEventAccess,
+    CGRequestPostEventAccess, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
-use objc2_foundation::{NSRange, NSString};
+use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo, NSRange, NSString};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::{Check, Chord, KeyEdge};
@@ -224,7 +224,22 @@ fn keys_allowed() -> bool {
     accessibility() && CGPreflightListenEventAccess()
 }
 
+/// macOS 27.3 moved controlling other apps out of Accessibility into its own list, "System & App
+/// Protection Override". There the old check can say yes while every typed key is dropped.
+fn has_override_list() -> bool {
+    NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
+        majorVersion: 27,
+        minorVersion: 3,
+        patchVersion: 0,
+    })
+}
+
+/// Whether we may type into other apps. On macOS 27.3 a running program sees a new grant only
+/// after a restart.
 fn accessibility() -> bool {
+    if has_override_list() {
+        return CGPreflightPostEventAccess();
+    }
     // SAFETY: takes no arguments and only reads the trust state.
     unsafe { AXIsProcessTrusted() != 0 }
 }
@@ -233,7 +248,10 @@ fn accessibility() -> bool {
 fn ask_for_permissions() {
     static ASKED: Once = Once::new();
     ASKED.call_once(|| {
-        if !accessibility() {
+        if !accessibility() && has_override_list() {
+            // Asking is also what puts the app on the list.
+            CGRequestPostEventAccess();
+        } else if !accessibility() {
             let key = CFString::from_str("AXTrustedCheckOptionPrompt");
             let options = CFDictionary::from_slices(&[&*key], &[CFBoolean::new(true)]);
             // SAFETY: a dictionary of one string key and one boolean, as documented.
@@ -259,8 +277,7 @@ pub fn watch_keys(hotkey: Hotkey, keys: UnboundedSender<KeyEdge>) -> Result<()> 
             if !keys_allowed() {
                 ask_for_permissions();
                 let _ = ready.send(Err(anyhow!(
-                    "macOS has not allowed Accessibility and Input Monitoring yet. \
-                     Run: {COMMAND} doctor"
+                    "macOS has not allowed watching the key and typing yet. Run: {COMMAND} doctor"
                 )));
                 // The key starts working as soon as the user allows it.
                 while !keys_allowed() {
@@ -378,7 +395,7 @@ impl Typist {
 
     pub fn type_text(&mut self, text: &str) -> Result<()> {
         if !accessibility() {
-            bail!("macOS has not allowed typing (Accessibility). Run: {COMMAND} doctor");
+            bail!("macOS has not allowed typing. Run: {COMMAND} doctor");
         }
         // SAFETY: takes no arguments and only reads a flag.
         if unsafe { IsSecureEventInputEnabled() } != 0 {
@@ -571,6 +588,19 @@ pub fn checks(_config: &Config) -> Vec<Check> {
             "Microphone",
         ),
     ];
+    if !state.accessibility && has_override_list() {
+        all[0].fix = Some(format!(
+            "System Settings > Privacy & Security > System & App Protection Override: add {} with \
+             the + button (if it is listed already, remove it first), choose Bypass System \
+             Protections (with only some apps chosen, typing fails), then run: {COMMAND} service \
+             install",
+            if reported {
+                "~/Applications/Dictate Anything.app"
+            } else {
+                "your terminal app"
+            }
+        ));
+    }
     if state.microphone == 0 {
         all[2] = Check::failed(
             "mic access",
