@@ -568,6 +568,9 @@ async fn finish(
     );
     match typed.problem {
         Some(problem) => Err(anyhow!("{problem}")),
+        None if !typed.any && no_sound(&samples) => Err(anyhow!(
+            "the microphone gave no sound. Is it muted? Run: {COMMAND} doctor"
+        )),
         None => Ok(typed.any),
     }
 }
@@ -600,6 +603,12 @@ where
 
 pub fn last_failed_path() -> std::path::PathBuf {
     data_dir().join("last-failed.wav")
+}
+
+/// True for over a second of digital silence. The quietest speech is far louder, and so is the
+/// noise of an open microphone.
+fn no_sound(samples: &[i16]) -> bool {
+    samples.len() > SAMPLE_RATE as usize && samples.iter().all(|s| s.unsigned_abs() <= 8)
 }
 
 fn keep_failed(samples: &[i16]) -> Result<()> {
@@ -1284,5 +1293,15 @@ mod tests {
         .await;
         assert_eq!(text, "");
         assert!(notice.is_none());
+    }
+
+    #[test]
+    fn only_a_dead_microphone_counts_as_no_sound() {
+        let second = SAMPLE_RATE as usize;
+        assert!(no_sound(&vec![0; 2 * second]));
+        assert!(!no_sound(&vec![0; second / 2]), "too short to tell");
+        let mut whisper = vec![0; 2 * second];
+        whisper[second] = 40;
+        assert!(!no_sound(&whisper));
     }
 }

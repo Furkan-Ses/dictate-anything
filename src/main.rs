@@ -327,7 +327,8 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
             action: KeyAction::Set { target },
         } => {
             config::store_key(target, &read_key(target)?)?;
-            println!("Stored. {}", verify_key(target).await?);
+            println!("Stored.");
+            println!("{}", verify_key(target).await?);
         }
         Command::Key {
             action: KeyAction::Remove { target },
@@ -349,6 +350,7 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
             ConfigAction::Set { name, value } => {
                 let mut config = Config::load()?;
                 config.set(&name, &value)?;
+                models::check_language(&config)?;
                 if name == "hotkey" {
                     config.hotkey.usable_here()?;
                 } else if name == "cleanup.hotkey"
@@ -436,6 +438,11 @@ fn ask(config: &mut Config, input: &mut impl BufRead, out: &mut impl Write) -> R
     Ok(())
 }
 
+/// False for what `setup --no-service` leaves undone on purpose, under its name on each system.
+fn is_not_about_service(check: &Check) -> bool {
+    !["running", "start at login", "service", "autostart"].contains(&check.name)
+}
+
 async fn setup(options: Setup) -> Result<ExitCode> {
     let mut config = Config::load()?;
     let first_by_hand = options.engine.is_none()
@@ -460,6 +467,7 @@ async fn setup(options: Setup) -> Result<ExitCode> {
         config.hotkey = parse_hotkey(key)?;
         config.validate_hotkeys()?;
     }
+    models::check_language(&config)?;
     if config.engine.key_variable().is_some() && config::api_key(config.engine).is_err() {
         if !std::io::stdin().is_terminal() {
             bail!(
@@ -477,8 +485,14 @@ async fn setup(options: Setup) -> Result<ExitCode> {
         platform::install_service()?;
         wait_until_running().await;
     }
-    let code = report(&checks(&config).await, false)?;
-    if code == ExitCode::SUCCESS {
+    let mut checks = checks(&config).await;
+    if options.no_service {
+        checks.retain(is_not_about_service);
+    }
+    let code = report(&checks, false)?;
+    if code == ExitCode::SUCCESS && options.no_service {
+        println!("\nStart it with: {COMMAND} run");
+    } else if code == ExitCode::SUCCESS {
         println!(
             "\nHold {} and speak. Tap it twice for hands-free, once more to finish.\n\
              Change anything later: {COMMAND} settings",
@@ -694,6 +708,9 @@ async fn checks(config: &Config) -> Vec<Check> {
         Ok(detail) => Check::ok("engine", format!("{}: {detail}", config.engine.name())),
         Err(e) => {
             let fix = match config.engine {
+                EngineKind::Local if models::check_language(config).is_err() => {
+                    format!("{COMMAND} config set languages <code>")
+                }
                 EngineKind::Local => format!("{COMMAND} models download"),
                 other => format!("{COMMAND} key set {}", other.name()),
             };
@@ -939,6 +956,16 @@ mod tests {
             ("tr".into(), EngineKind::Local)
         );
         assert!(run("tr\n").is_err());
+    }
+
+    #[test]
+    fn setup_without_the_service_does_not_ask_for_it() {
+        let mut all = ["engine", "typing", "start at login", "running"]
+            .map(|name| Check::failed(name, "", ""))
+            .to_vec();
+        all.retain(is_not_about_service);
+        let left: Vec<_> = all.iter().map(|c| c.name).collect();
+        assert_eq!(left, ["engine", "typing"]);
     }
 
     #[test]
