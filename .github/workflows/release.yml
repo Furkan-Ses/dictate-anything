@@ -41,9 +41,12 @@ jobs:
         run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add "$TARGET"
         shell: bash
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: ${{ matrix.target }}
+      # No build cache here: nothing from an earlier run goes into a release.
+      - name: Fetch and verify the speech library
+        shell: bash
+        run: |
+          sh packaging/fetch-sherpa.sh "$TARGET" "$RUNNER_TEMP/sherpa"
+          echo "SHERPA_ONNX_ARCHIVE_DIR=$RUNNER_TEMP/sherpa" >> "$GITHUB_ENV"
       - run: cargo build --release --locked --target "$TARGET"
         shell: bash
       - name: Package
@@ -58,6 +61,7 @@ jobs:
           out=target/$TARGET/release
           mkdir -p stage dist
           cp LICENSE README.md stage/
+          "$(command -v python3 || command -v python)" packaging/third-party-licences.py "$TARGET" stage/THIRD-PARTY-LICENCES.txt
           exe=dictate
           [ "$RUNNER_OS" = Windows ] && exe=dictate.exe
           cp "$out/$exe" stage/

@@ -8,6 +8,8 @@ Rules:
 
 - Never ask for an API key in the chat, never put one in a command you run, a file you write or an environment variable you set.
 - Do not use `sudo` or administrator rights to install. If `dictate doctor` gives a fix that needs them, show the user the command and let them run or approve it.
+- Before the user runs the Linux permission command, tell them what it does: every program they run can then read all keystrokes, passwords included, and type as the keyboard.
+- Never open, print or copy the file that holds the API keys. If the user pastes a key into the chat anyway, do not use it; tell them to revoke it and make a new one.
 - Run the steps in order. If one fails, read the message: it names the cause and usually the fix.
 
 ### 1. Find the system
@@ -91,7 +93,7 @@ Output shape (exit code 1 if anything failed):
 | `engine`, local | `dictate models download` |
 | `microphone` | Ask the user to connect or allow a microphone; `dictate config set microphone none` selects the system default |
 | `running` | Wait a few seconds and run the check again; then `dictate service install` |
-| any other | Apply its `fix` |
+| any other | Apply its `fix`; if it needs `sudo` or administrator rights, show it and let the user run or approve it |
 
 The `engine` check does not prove that a cloud key is accepted. Finish by asking the user to click into a text field, hold Right Ctrl (macOS: Right Option), say a sentence and release. Only then report success.
 

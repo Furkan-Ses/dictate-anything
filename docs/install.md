@@ -26,6 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/in
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Furkan-Ses/dictate-anything/main/install.ps1))) --engine local --language en
 ```
 
+What the check covers: `SHA256SUMS` comes from the same release as the archive, so it catches a broken or altered download, not a release or a server that was taken over. For that, check the provenance attestation (below). `DICTATE_BASE_URL` must be `https://`, or `http://` on this computer for tests; whoever controls that address controls what gets installed.
+
 | Variable | Meaning |
 |---|---|
 | `DICTATE_VERSION` | Install a certain version, for example `0.1.0` |
@@ -58,6 +60,8 @@ You need [Rust](https://rustup.rs) (the minimum version is `rust-version` in `Ca
 | Fedora | `sudo dnf install gcc pkg-config alsa-lib-devel` |
 | macOS | `xcode-select --install` |
 | Windows | Visual Studio Build Tools with the C++ workload |
+
+The build script of the speech library downloads it from the [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases) without checking it. The release builds check it first; to do the same, run `sh packaging/fetch-sherpa.sh <target> <folder>` and set `SHERPA_ONNX_ARCHIVE_DIR` to that folder.
 
 ```sh
 git clone https://github.com/Furkan-Ses/dictate-anything
@@ -92,5 +96,7 @@ dictate doctor
 | Linux | `~/.config/dictate-anything` | `~/.local/share/dictate-anything` |
 | macOS | `~/Library/Application Support/dictate-anything` | same folder |
 | Windows | `%APPDATA%\dictate-anything` | `%LOCALAPPDATA%\dictate-anything` |
+
+On Linux, if you added the permission rule that `dictate doctor` printed, remove it: `sudo rm /etc/udev/rules.d/70-dictate-anything.rules`, then log out and in again.
 
 Also remove any permission you granted for it in your system settings, and revoke API keys you no longer use on the provider's site.

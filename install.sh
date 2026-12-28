@@ -16,7 +16,7 @@ fail() {
 }
 
 fetch() {
-    curl -fsSL --retry 2 -o "$2" "$1" ||
+    curl -fsSL --proto "$proto" --proto-redir "$proto" --retry 2 -o "$2" "$1" ||
         fail "cannot download $1 (check your connection and that this release exists)"
 }
 
@@ -24,6 +24,16 @@ main() {
     [ "${1-}" = "--" ] && shift
     base=${DICTATE_BASE_URL:-https://github.com/Furkan-Ses/dictate-anything/releases}
     dir=${DICTATE_INSTALL_DIR:-$HOME/.local/bin}
+    # Plain http only for a test server on this computer.
+    case $base in
+    *@*) fail "DICTATE_BASE_URL must not contain a user name" ;;
+    https://*) proto='=https' ;;
+    http://127.0.0.1[:/]* | http://localhost[:/]*) proto='=http,https' ;;
+    *) fail "DICTATE_BASE_URL must start with https://" ;;
+    esac
+    case ${DICTATE_VERSION-} in
+    *[!0-9A-Za-z.+-]*) fail "DICTATE_VERSION is not a version number, for example 0.1.0" ;;
+    esac
 
     case "$(uname -s)" in
     Linux) os=unknown-linux-gnu ;;
@@ -74,14 +84,21 @@ main() {
 
     mkdir "$tmp/files"
     tar -xzf "$tmp/$name" -C "$tmp/files"
-    [ -f "$tmp/files/dictate" ] || fail "the archive has no dictate program"
+    if [ ! -f "$tmp/files/dictate" ] || [ -L "$tmp/files/dictate" ]; then
+        fail "the archive has no dictate program"
+    fi
     mkdir -p "$dir"
     for file in "$tmp/files/dictate" "$tmp/files/"*.so* "$tmp/files/"*.dylib; do
-        [ -f "$file" ] || continue
-        # Rename over the old file, so a running copy is not disturbed.
-        cp "$file" "$dir/.new.$$"
-        chmod 755 "$dir/.new.$$"
-        mv -f "$dir/.new.$$" "$dir/${file##*/}"
+        # A link in an archive could point at any file of yours.
+        if [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
+        to=$dir/${file##*/}
+        [ ! -d "$to" ] || fail "$to is a folder; remove it and run this again"
+        # Rename over the old file, so a running copy is not disturbed. The
+        # temporary name is new and random, so nothing can be waiting under it.
+        new=$(mktemp "$dir/.new.XXXXXX")
+        cp "$file" "$new"
+        chmod 755 "$new"
+        mv -f "$new" "$to"
     done
     "$dir/dictate" --version ||
         fail "$dir/dictate does not start on this system; see docs/troubleshooting.md"
