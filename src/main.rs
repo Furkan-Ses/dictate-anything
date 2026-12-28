@@ -12,7 +12,22 @@ use dictate_anything::platform::{self, Check};
 use dictate_anything::replace::Replacer;
 use dictate_anything::{audio, cleanup, session};
 
+/// Like the standard one, but a reader that has gone, as in `dictate doctor | head`, is no error.
+macro_rules! println {
+    ($($text:tt)*) => {
+        $crate::print_line(format_args!($($text)*))
+    };
+}
+
 mod settings;
+
+fn print_line(text: std::fmt::Arguments) {
+    if let Err(e) = writeln!(std::io::stdout(), "{text}")
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        panic!("failed printing to stdout: {e}");
+    }
+}
 
 /// Push-to-talk voice dictation: hold a key, speak, and the text appears at your cursor.
 #[derive(Parser)]
@@ -345,7 +360,9 @@ async fn execute_async(command: Command) -> Result<ExitCode> {
         }
         Command::Settings { no_browser } => settings::run(!no_browser).await?,
         Command::Config { action } => match action {
-            ConfigAction::Show => print!("{}", toml::to_string_pretty(&Config::load()?)?),
+            ConfigAction::Show => {
+                println!("{}", toml::to_string_pretty(&Config::load()?)?.trim_end())
+            }
             ConfigAction::Path => println!("{}", config::config_path().display()),
             ConfigAction::Set { name, value } => {
                 let mut config = Config::load()?;
@@ -582,9 +599,16 @@ fn show_hotkeys(config: &Config) {
     );
 }
 
-/// Restarts the background service if it is currently running. Returns true if restarted.
+/// Restarts the background service if it is currently running. Returns true if restarted. A copy
+/// started by hand is left alone: installing the service for it would also start it at every login.
 async fn restart_if_running(what: &str) -> Result<bool> {
     if ipc::send(Request::Status).await.is_ok() {
+        if !tokio::task::block_in_place(platform::service_active) {
+            bail!(
+                "{what} is saved, but the running copy was started by hand and still has the old \
+                 settings. Stop it (Ctrl+C in its terminal) and start it again: {COMMAND} run"
+            );
+        }
         tokio::task::block_in_place(platform::install_service)
             .with_context(|| format!("{what} is saved, but the program could not be restarted"))?;
         wait_until_running().await;

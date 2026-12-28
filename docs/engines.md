@@ -111,7 +111,7 @@ Each model has its own licence, shown when it is downloaded. Who made them:
 
 ## Fallback
 
-A second engine can take over when the first fails before any text was typed:
+A second engine can take over when the first fails. It gets the whole recording, and what was not typed yet is typed. If the first engine had already typed part of the text and the two heard it differently, a word may be missing or appear twice there:
 
 ```sh
 dictate config set fallback local

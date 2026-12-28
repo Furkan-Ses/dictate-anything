@@ -372,6 +372,11 @@ fn front_window_pid() -> Option<i32> {
         .and_then(|w| number(&w, "kCGWindowOwnerPID"))
 }
 
+/// Identifies the focused app, so typing can stop when the user moves to another one.
+pub fn focused_app() -> Option<String> {
+    autoreleasepool(|_| focused_pid().or_else(front_window_pid)).map(|pid| pid.to_string())
+}
+
 /// Types into whatever has the focus. Used from one thread.
 pub struct Typist;
 
@@ -379,11 +384,6 @@ impl Typist {
     pub fn new(_config: &Config) -> Result<Self> {
         // Permissions are checked while typing: they can be granted while the program runs.
         Ok(Self)
-    }
-
-    /// Identifies the focused app, so typing can stop when the user moves to another one.
-    pub fn focused_app(&self) -> Option<String> {
-        autoreleasepool(|_| focused_pid().or_else(front_window_pid)).map(|pid| pid.to_string())
     }
 
     /// False while a key the user holds would turn the text into shortcuts.
@@ -806,6 +806,13 @@ fn write_bundle(app: &Path) -> Result<()> {
             app.as_os_str(),
         ],
     )
+}
+
+/// Whether the program is set up to start at login and runs that way, so that `install_service`
+/// only restarts it.
+pub fn service_active() -> bool {
+    agent_path().is_ok_and(|p| p.exists())
+        && launchctl(&["print", &format!("{}/{BUNDLE_ID}", domain())]).is_ok()
 }
 
 /// Starts the program at login and now. Running it again updates the installation.

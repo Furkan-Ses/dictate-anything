@@ -319,6 +319,14 @@ fn close_own_console() {
     }
 }
 
+/// Identifies the focused app, so typing can stop when the user moves to another one.
+pub fn focused_app() -> Option<String> {
+    let (window, process) = foreground()?;
+    // SAFETY: a stale window handle only makes the call return null.
+    let owner = unsafe { GetAncestor(window, GA_ROOTOWNER) };
+    Some(format!("{process}:{:x}", owner.0 as usize))
+}
+
 /// Types into whatever has the focus. Used from one thread.
 pub struct Typist {
     /// Keys that must be up before text can be typed.
@@ -347,14 +355,6 @@ impl Typist {
             }
         }
         Ok(Self { modifiers })
-    }
-
-    /// Identifies the focused app, so typing can stop when the user moves to another one.
-    pub fn focused_app(&self) -> Option<String> {
-        let (window, process) = foreground()?;
-        // SAFETY: a stale window handle only makes the call return null.
-        let owner = unsafe { GetAncestor(window, GA_ROOTOWNER) };
-        Some(format!("{process}:{:x}", owner.0 as usize))
     }
 
     /// False while a key the user holds would turn the text into shortcuts.
@@ -668,6 +668,12 @@ fn stop_running() -> Result<()> {
     Ok(())
 }
 
+/// Whether the program is set up to start at login and runs that way, so that `install_service`
+/// only restarts it.
+pub fn service_active() -> bool {
+    registry_text(RUN_KEY, PCWSTR(HSTRING::from(APP).as_ptr())).is_some()
+}
+
 /// Starts the program at login and now. Running it again updates the installation.
 pub fn install_service() -> Result<()> {
     let program = std::env::current_exe().context("cannot find this program")?;
@@ -908,7 +914,7 @@ mod tests {
         let window = edit_box();
         eprintln!("step: typing");
         let mut typist = Typist::new(&Config::default()).unwrap();
-        assert!(typist.focused_app().is_some());
+        assert!(focused_app().is_some());
         assert!(typist.ready());
         typist.type_text(&format!("{text}\n")).unwrap();
         pump(1000);

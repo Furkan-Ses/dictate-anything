@@ -98,7 +98,7 @@ impl From<EngineKind> for KeyTarget {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub engine: EngineKind,
-    /// Used when `engine` fails before any text was typed.
+    /// Gets the whole recording when `engine` fails.
     pub fallback: Option<EngineKind>,
     /// Languages you speak, as two-letter codes. Empty means detect.
     pub languages: Vec<String>,
@@ -664,7 +664,18 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<()> {
-        write_private(&config_path(), &toml::to_string_pretty(self)?)
+        self.save_at(config_path())
+    }
+
+    /// A link to a file kept elsewhere, such as in a dotfiles folder, stays a link. The file with
+    /// the API keys is not treated this way: a link there is replaced.
+    fn save_at(&self, path: PathBuf) -> Result<()> {
+        let path = if path.is_symlink() {
+            std::fs::canonicalize(&path).unwrap_or(path)
+        } else {
+            path
+        };
+        write_private(&path, &toml::to_string_pretty(self)?)
     }
 
     /// Refuses combinations of settings that cannot work.
@@ -744,8 +755,14 @@ impl Config {
                 None => table.remove(leaf),
             };
             match root.try_into::<Self>() {
-                Ok(new) => {
+                Ok(mut new) => {
+                    for language in &mut new.languages {
+                        language.make_ascii_lowercase();
+                    }
                     new.validate()?;
+                    if name == "local.model" {
+                        crate::engine::models::choose(&new)?;
+                    }
                     *self = new;
                     return Ok(());
                 }
@@ -946,6 +963,10 @@ mod tests {
         assert_eq!(c.engine, EngineKind::ElevenLabs);
         assert_eq!(c.fallback, Some(EngineKind::Local));
         assert_eq!(c.languages, ["en", "tr"]);
+        c.set("languages", "EN,Tr").unwrap();
+        assert_eq!(c.languages, ["en", "tr"]);
+        assert!(c.set("local.model", "whisper-bass").is_err());
+        assert_eq!(c.local.model, "whisper-base");
         assert!(c.set("languages", "turkish").is_err());
         assert!(c.set("languages", "en-US").is_err());
         assert!(c.set("overlay.scale", "nan").is_err());
@@ -1032,6 +1053,32 @@ mod tests {
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_file_stays_linked_and_linked_keys_do_not() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("dotfiles.toml");
+        let link = root.path().join("config.toml");
+        std::fs::write(&real, "").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&real, &link).unwrap();
+        Config::default().save_at(link.clone()).unwrap();
+        assert!(link.is_symlink());
+        assert!(!std::fs::read_to_string(&real).unwrap().is_empty());
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let elsewhere = root.path().join("elsewhere");
+        let keys = root.path().join("credentials.toml");
+        std::fs::write(&elsewhere, "").unwrap();
+        symlink(&elsewhere, &keys).unwrap();
+        write_private(&keys, "elevenlabs = \"dummy\"\n").unwrap();
+        assert!(!keys.is_symlink());
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "");
     }
 
     #[cfg(unix)]

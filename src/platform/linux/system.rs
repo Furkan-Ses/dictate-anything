@@ -240,6 +240,18 @@ fn quit_running() {
     .join();
 }
 
+/// Whether the program is set up to start at login and runs that way, so that `install_service`
+/// only restarts it.
+pub fn service_active() -> bool {
+    if systemd() {
+        ["is-enabled", "is-active"]
+            .iter()
+            .all(|check| systemctl(&[check, &unit_name()]).is_ok())
+    } else {
+        autostart_path().is_some_and(|p| p.exists())
+    }
+}
+
 /// Starts the program at login and now. Running it again updates the installation.
 pub fn install_service() -> Result<()> {
     let exe = std::env::current_exe().context("cannot find this program")?;

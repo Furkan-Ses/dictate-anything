@@ -1,15 +1,17 @@
 # Configuration
 
-The easiest way to change settings is `dictate settings`, a page in your browser. It saves, checks a new API key and restarts the program for you.
+The easiest way to change settings is `dictate settings`, a page in your browser. It saves, checks a new API key and restarts the program for you if it starts at login.
 
-Settings live in `config.toml`; `dictate config path` prints where. Change them with `dictate config set <name> <value>`, then restart with `dictate service install`. `dictate config show` prints the current values. A missing file means all defaults; an unknown name in the file is reported as an error.
+Settings live in `config.toml`; `dictate config path` prints where. Change them with `dictate config set <name> <value>`, then restart with `dictate service install`. `dictate config show` prints the current values. A missing file means all defaults; an unknown name in the file is reported as an error. If `config.toml` is a link, for example into a dotfiles folder, the file it points to is changed and the link stays; that file becomes readable by you only.
+
+`dictate hotkey`, `dictate replace` and the settings page restart the program themselves if it starts at login. A copy you started by hand with `dictate run` keeps the old settings until you stop it and start it again; you are told so.
 
 ## Settings
 
 | Name | Default | Meaning |
 |---|---|---|
 | `engine` | `local` | `elevenlabs`, `soniox`, `openai` or `local` |
-| `fallback` | unset | Engine used when `engine` fails before any text was typed |
+| `fallback` | unset | Engine that gets the whole recording when `engine` fails |
 | `languages` | empty | Two-letter codes, comma separated. Empty means detect |
 | `vocabulary` | empty | Names and terms to spell your way, comma separated |
 | `hotkey` | `right_ctrl`, macOS `right_option` | Key or combination to hold, see [Hotkey](#hotkey) |
